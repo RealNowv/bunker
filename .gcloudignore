@@ -18,4 +18,5 @@ coverage/
 .profile
 .bash_logout
 upload/
-desktop/
+desktop/*
+!desktop/overlay.html

@@ -1279,12 +1279,28 @@ export function ProfileModal({
 
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateCheckMsg, setUpdateCheckMsg] = useState('');
+  const [desktopUpdate, setDesktopUpdate] = useState(null);
   const [autoStartEnabled, setAutoStartEnabled] = useState(false);
   const [autoStartMinimized, setAutoStartMinimized] = useState(false);
   const [autoStartBusy, setAutoStartBusy] = useState(false);
   const [autoStartMsg, setAutoStartMsg] = useState('');
   const supportsAutoStart =
     typeof window !== 'undefined' && typeof window.bunkerDesktop?.setAutoStart === 'function';
+
+  useEffect(() => {
+    if (!open || typeof window === 'undefined' || !window.bunkerDesktop) return undefined;
+    let active = true;
+    window.bunkerDesktop.getDesktopUpdateStatus?.().then((st) => {
+      if (active && st && typeof st === 'object') setDesktopUpdate(st);
+    }).catch(() => {});
+    const unsub = window.bunkerDesktop.onDesktopUpdateStatus?.((st) => {
+      if (active && st && typeof st === 'object') setDesktopUpdate(st);
+    });
+    return () => {
+      active = false;
+      if (typeof unsub === 'function') unsub();
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open || !supportsAutoStart) return;
@@ -2607,10 +2623,27 @@ export function ProfileModal({
                 </div>
 
                 <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
-                  Bunker yeni özellikleri sunucudan canlı olarak yükler — çoğu güncelleme için tekrar <code>.exe</code> indirmen gerekmez; tek tıkla yenilemen yeterlidir.
+                  Bunker hem web arayüzünü hem de Windows masaüstü uygulamasını otomatik günceller — yeni <code>.exe</code> çıktığında arka planda indirir ve tek tıkla kendini yeniler.
                 </p>
 
+                {desktopUpdate?.state === 'downloading' && (
+                  <div style={{ fontSize: '0.8rem', color: 'var(--accent-brand-text)', fontWeight: 600 }}>
+                    ⬇️ Yeni masaüstü sürümü otomatik indiriliyor... %{desktopUpdate.percent || 0}
+                  </div>
+                )}
+
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  {desktopUpdate?.state === 'ready' && (
+                    <button
+                      type="button"
+                      className="btn btn-success"
+                      onClick={() => window.bunkerDesktop?.installDesktopUpdate?.()}
+                    >
+                      <RefreshCw size={15} aria-hidden="true" />
+                      Yeniden Başlat &amp; Güncelle (Otomatik)
+                    </button>
+                  )}
+
                   {updateAvailable && (
                     <button
                       type="button"
@@ -2625,16 +2658,23 @@ export function ProfileModal({
                   <button
                     type="button"
                     className="btn btn-primary"
-                    disabled={checkingUpdate}
+                    disabled={checkingUpdate || desktopUpdate?.state === 'downloading'}
                     onClick={async () => {
                       setCheckingUpdate(true);
                       setUpdateCheckMsg('');
                       try {
-                        const res = await onCheckForUpdates?.();
-                        if (!res?.ok) {
+                        const [res, deskRes] = await Promise.all([
+                          onCheckForUpdates?.(),
+                          window.bunkerDesktop?.checkDesktopUpdate?.().catch(() => null),
+                        ]);
+                        if (deskRes?.state === 'ready') {
+                          setUpdateCheckMsg('🚀 Yeni masaüstü sürümü indi! "Yeniden Başlat & Güncelle" butonuna bas.');
+                        } else if (deskRes?.state === 'downloading') {
+                          setUpdateCheckMsg('⬇️ Yeni masaüstü sürümü indiriliyor...');
+                        } else if (!res?.ok) {
                           setUpdateCheckMsg('Sunucuya ulaşılamadı, biraz sonra tekrar dene.');
                         } else if (res.hasUpdate) {
-                          setUpdateCheckMsg('✨ Yeni bir güncelleme bulundu! "Şimdi Güncelle ve Yenile" butonuna bas.');
+                          setUpdateCheckMsg('✨ Yeni bir web güncellemesi bulundu! "Şimdi Güncelle ve Yenile" butonuna bas.');
                         } else {
                           setUpdateCheckMsg('✓ Zaten en güncel Bunker sürümünü kullanıyorsun.');
                         }
@@ -2647,7 +2687,7 @@ export function ProfileModal({
                     {checkingUpdate ? 'Denetleniyor...' : 'Güncellemeleri Denetle'}
                   </button>
 
-                  {versionInfo?.desktopDownloadUrl && (
+                  {versionInfo?.desktopDownloadUrl && !window.bunkerDesktop?.supportsAutoUpdate && (
                     <a
                       href={versionInfo.desktopDownloadUrl}
                       target="_blank"

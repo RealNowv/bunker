@@ -1,5 +1,8 @@
 const { app, BrowserWindow, Tray, Menu, nativeImage, session, desktopCapturer, shell, ipcMain, globalShortcut } = require('electron');
 const { spawn } = require('child_process');
+const http = require('http');
+const https = require('https');
+const os = require('os');
 const path = require('path');
 const fs = require('fs');
 
@@ -274,6 +277,8 @@ app.whenReady().then(() => {
   createTray();
   createWindow();
   startGameMonitor();
+  setTimeout(() => checkAndDownloadDesktopUpdate({ silent: true }), 4500);
+  setInterval(() => checkAndDownloadDesktopUpdate({ silent: true }), 30 * 60 * 1000);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -397,8 +402,20 @@ function ensureOverlayWindow() {
     overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   } catch {}
 
-  overlayWindow.loadFile(path.join(__dirname, 'overlay.html'));
-  overlayWindow.webContents.once('did-finish-load', () => {
+  overlayWindow.loadURL(`${BUNKER_URL}/desktop-overlay.html`).catch(() => {
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.loadFile(path.join(__dirname, 'overlay.html')).catch(() => {});
+    }
+  });
+  overlayWindow.webContents.on('did-fail-load', () => {
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      const curr = overlayWindow.webContents.getURL() || '';
+      if (!curr.startsWith('file://')) {
+        overlayWindow.loadFile(path.join(__dirname, 'overlay.html')).catch(() => {});
+      }
+    }
+  });
+  overlayWindow.webContents.on('did-finish-load', () => {
     if (lastOverlayState && overlayWindow && !overlayWindow.isDestroyed()) {
       overlayWindow.webContents.send('bunker:overlay-render', lastOverlayState);
     }
@@ -864,6 +881,210 @@ ipcMain.on('bunker:voice-overlay-state', (_event, payload) => {
   startGameMonitor();
   syncOverlayWindow();
 });
+
+// ============================================================
+// Built-in Portable .exe Self-Updater (zero manual downloads!)
+// ============================================================
+const DESKTOP_BUILD = 2;
+let desktopUpdateStatus = { state: 'idle', currentBuild: DESKTOP_BUILD };
+let stagedUpdatePath = null;
+let updateCheckInFlight = false;
+
+function emitDesktopUpdateStatus(next) {
+  desktopUpdateStatus = { currentBuild: DESKTOP_BUILD, ...next };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('bunker:desktop-update-status', desktopUpdateStatus);
+  }
+}
+
+function downloadFileWithRedirects(urlStr, destPath, onProgress, hops = 0) {
+  return new Promise((resolve, reject) => {
+    if (hops > 8) {
+      reject(new Error('Çok fazla yönlendirme'));
+      return;
+    }
+    const mod = urlStr.startsWith('https://') ? https : http;
+    const req = mod.get(
+      urlStr,
+      {
+        headers: {
+          'User-Agent': 'BunkerDesktop/1.1',
+          Accept: 'application/octet-stream,*/*',
+        },
+      },
+      (res) => {
+        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, urlStr).toString();
+          downloadFileWithRedirects(nextUrl, destPath, onProgress, hops + 1).then(resolve, reject);
+          return;
+        }
+        if (res.statusCode !== 200) {
+          res.resume();
+          reject(new Error(`HTTP ${res.statusCode}`));
+          return;
+        }
+        const total = Number(res.headers['content-length'] || 0);
+        let received = 0;
+        let lastPct = -1;
+        const out = fs.createWriteStream(destPath);
+        res.on('data', (chunk) => {
+          received += chunk.length;
+          if (total > 0 && typeof onProgress === 'function') {
+            const pct = Math.min(99, Math.floor((received / total) * 100));
+            if (pct !== lastPct) {
+              lastPct = pct;
+              onProgress(pct);
+            }
+          }
+        });
+        res.pipe(out);
+        out.on('finish', () => out.close(() => resolve(received)));
+        out.on('error', (err) => {
+          try { fs.unlinkSync(destPath); } catch {}
+          reject(err);
+        });
+        res.on('error', (err) => {
+          try { fs.unlinkSync(destPath); } catch {}
+          reject(err);
+        });
+      }
+    );
+    req.on('error', reject);
+  });
+}
+
+function verifyValidWindowsExe(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    if (!st || st.size < 25 * 1024 * 1024) return false;
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(2);
+    fs.readSync(fd, buf, 0, 2, 0);
+    fs.closeSync(fd);
+    return buf[0] === 0x4d && buf[1] === 0x5a; // 'MZ'
+  } catch {
+    return false;
+  }
+}
+
+async function checkAndDownloadDesktopUpdate({ silent = true } = {}) {
+  if (updateCheckInFlight) return desktopUpdateStatus;
+  if (stagedUpdatePath && fs.existsSync(stagedUpdatePath)) {
+    return desktopUpdateStatus;
+  }
+  updateCheckInFlight = true;
+  if (!silent) emitDesktopUpdateStatus({ state: 'checking' });
+
+  try {
+    const res = await fetch(`${BUNKER_URL}/api/version?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const info = await res.json();
+    const remoteBuild = Number(info?.desktopBuild || 0);
+    const directUrl = info?.desktopDirectDownloadUrl || '';
+
+    if (remoteBuild <= DESKTOP_BUILD) {
+      emitDesktopUpdateStatus({ state: 'up-to-date', remoteBuild });
+      return desktopUpdateStatus;
+    }
+
+    // Only self-replace when running as a Windows portable .exe
+    const realExe = process.env.PORTABLE_EXECUTABLE_FILE || '';
+    if (process.platform !== 'win32' || !realExe || !directUrl) {
+      emitDesktopUpdateStatus({
+        state: 'available-manual',
+        remoteBuild,
+        version: info?.desktopVersion || '1.1',
+        downloadUrl: info?.desktopDownloadUrl || '',
+      });
+      return desktopUpdateStatus;
+    }
+
+    emitDesktopUpdateStatus({
+      state: 'downloading',
+      percent: 0,
+      remoteBuild,
+      version: info?.desktopVersion || '1.1',
+    });
+
+    const tmpPath = path.join(path.dirname(realExe), `.Bunker-update-b${remoteBuild}.tmp.exe`);
+    await downloadFileWithRedirects(directUrl, tmpPath, (pct) => {
+      emitDesktopUpdateStatus({
+        state: 'downloading',
+        percent: pct,
+        remoteBuild,
+        version: info?.desktopVersion || '1.1',
+      });
+    });
+
+    if (!verifyValidWindowsExe(tmpPath)) {
+      try { fs.unlinkSync(tmpPath); } catch {}
+      throw new Error('İndirilen dosya doğrulanamadı.');
+    }
+
+    stagedUpdatePath = tmpPath;
+    emitDesktopUpdateStatus({
+      state: 'ready',
+      percent: 100,
+      remoteBuild,
+      version: info?.desktopVersion || '1.1',
+    });
+    return desktopUpdateStatus;
+  } catch (err) {
+    if (!silent) {
+      emitDesktopUpdateStatus({
+        state: 'error',
+        message: err?.message || 'Güncelleme kontrol edilemedi.',
+      });
+    }
+    return desktopUpdateStatus;
+  } finally {
+    updateCheckInFlight = false;
+  }
+}
+
+function installPendingDesktopUpdate() {
+  const realExe = process.env.PORTABLE_EXECUTABLE_FILE || '';
+  if (process.platform !== 'win32' || !realExe || !stagedUpdatePath || !fs.existsSync(stagedUpdatePath)) {
+    return { ok: false, error: 'Kurulacak hazır güncelleme bulunamadı.' };
+  }
+  try {
+    const batPath = path.join(os.tmpdir(), `bunker-update-${Date.now()}.cmd`);
+    const safeTmp = stagedUpdatePath.replace(/"/g, '');
+    const safeTarget = realExe.replace(/"/g, '');
+    const batContent = [
+      '@echo off',
+      'timeout /t 2 /nobreak > nul',
+      ':retry',
+      `move /Y "${safeTmp}" "${safeTarget}" > nul 2>&1`,
+      'if errorlevel 1 (',
+      '  timeout /t 1 /nobreak > nul',
+      '  goto retry',
+      ')',
+      `start "" "${safeTarget}"`,
+      'del "%~f0"',
+      '',
+    ].join('\r\n');
+    fs.writeFileSync(batPath, batContent, 'utf8');
+
+    const child = spawn('cmd.exe', ['/c', batPath], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.unref();
+
+    isQuitting = true;
+    setTimeout(() => app.quit(), 150);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Güncelleme başlatılamadı.' };
+  }
+}
+
+ipcMain.handle('bunker:get-desktop-update-status', () => desktopUpdateStatus);
+ipcMain.handle('bunker:check-desktop-update', () => checkAndDownloadDesktopUpdate({ silent: false }));
+ipcMain.handle('bunker:install-desktop-update', () => installPendingDesktopUpdate());
 
 function getAutoStartConfigPath() {
   return path.join(app.getPath('userData'), 'autostart.json');

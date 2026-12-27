@@ -255,6 +255,7 @@ export default function App() {
     isAdmin: false,
   });
   const [playingGame, setPlayingGame] = useState('');
+  const [desktopUpdate, setDesktopUpdate] = useState(null);
   const playingGameRef = useRef('');
   playingGameRef.current = playingGame;
 
@@ -269,15 +270,30 @@ export default function App() {
         })
         .catch(() => {});
     }
-    const unsub =
+    if (typeof window.bunkerDesktop.getDesktopUpdateStatus === 'function') {
+      window.bunkerDesktop
+        .getDesktopUpdateStatus()
+        .then((st) => {
+          if (active && st && typeof st === 'object') setDesktopUpdate(st);
+        })
+        .catch(() => {});
+    }
+    const unsubGame =
       typeof window.bunkerDesktop.onPlayingGame === 'function'
         ? window.bunkerDesktop.onPlayingGame((name) => {
             if (active) setPlayingGame(typeof name === 'string' ? name : '');
           })
         : null;
+    const unsubUpd =
+      typeof window.bunkerDesktop.onDesktopUpdateStatus === 'function'
+        ? window.bunkerDesktop.onDesktopUpdateStatus((st) => {
+            if (active && st && typeof st === 'object') setDesktopUpdate(st);
+          })
+        : null;
     return () => {
       active = false;
-      if (typeof unsub === 'function') unsub();
+      if (typeof unsubGame === 'function') unsubGame();
+      if (typeof unsubUpd === 'function') unsubUpd();
     };
   }, []);
 
@@ -4083,6 +4099,43 @@ export default function App() {
           <div style={{ padding: '10px 16px' }}>
             <div className="alert-banner" role="alert">
               <span>{authHint}</span>
+            </div>
+          </div>
+        )}
+
+        {desktopUpdate && (desktopUpdate.state === 'downloading' || desktopUpdate.state === 'ready') && (
+          <div style={{ padding: '8px 16px 0' }}>
+            <div
+              role="status"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+                flexWrap: 'wrap',
+                padding: '9px 14px',
+                borderRadius: '10px',
+                background: 'rgba(34, 197, 94, 0.14)',
+                border: '1px solid rgba(34, 197, 94, 0.42)',
+                color: 'var(--text-primary)',
+                fontSize: '0.84rem',
+              }}
+            >
+              <span>
+                {desktopUpdate.state === 'downloading'
+                  ? `⬇️ Yeni Bunker masaüstü sürümü otomatik indiriliyor... %${desktopUpdate.percent || 0}`
+                  : '🚀 Yeni Bunker masaüstü sürümü hazır! Tekrar indirmene gerek yok.'}
+              </span>
+              {desktopUpdate.state === 'ready' && (
+                <button
+                  type="button"
+                  className="btn btn-success"
+                  style={{ padding: '5px 12px', fontSize: '0.78rem' }}
+                  onClick={() => window.bunkerDesktop?.installDesktopUpdate?.()}
+                >
+                  Yeniden Başlat &amp; Güncelle
+                </button>
+              )}
             </div>
           </div>
         )}

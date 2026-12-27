@@ -109,14 +109,17 @@ const APP_VERSION_INFO = {
   appVersion: '1.1',
   buildId: computeBuildId(),
   desktopVersion: '1.1',
+  desktopBuild: 2,
   desktopDownloadUrl: 'https://drive.google.com/file/d/1R8f1PknKq5FDxfgozC0STw-MUARefNVz/view',
+  desktopDirectDownloadUrl:
+    'https://drive.usercontent.google.com/download?id=1R8f1PknKq5FDxfgozC0STw-MUARefNVz&export=download&confirm=t',
   changelog: [
-    'Bunker v1.1 — Arkadaşlık isteği & sadece arkadaşlara özel mesaj (DM) sistemi.',
-    'Oda değiştirirken sesten düşmeme: başka Bunker odalarında gezerken sesli sohbette kal.',
-    'Bunker DJ: ses kanalına özel senkron YouTube müzik çalar + herkesin kendi ses seviyesi çubuğu.',
-    'Mikrofon (Ctrl+Shift+M) ve Kulaklık (Ctrl+Shift+D) kısayol tuşları + oyun içi global kısayol (.exe).',
-    'Sesli sohbette sadece konuşurken hareket eden GIF avatarlar ve ana sohbette otomatik en alta kaydırma.',
-    'Çiz & Bil sıra/tur düzeltmeleri ve düşük CPU/GPU performans iyileştirmeleri.',
+    'Otomatik Masaüstü Güncelleyici: yeni .exe sürümleri artık arka planda otomatik inip tek tıkla kendini günceller.',
+    'Canlı Oyun Algılama: Steam, Riot, Epic ve PC oyunlarını algılayıp profilde ve üye listesinde "Oynuyor" gösterir.',
+    'Oyun İçi Sol Üst Ses Overlay\'i + Ctrl+Shift+O arayüz kısayolu (sadece oyunlarda görünür, avatar etrafı yeşil halka).',
+    '48 kHz Fullband Opus ses kalitesi + yayın EQ + 0 ms anlık mesaj gönderimi.',
+    'Çiz & Bil Gartic Klasik 3 sütunlu tasarım, tam ekran modu, 1.566 kelime ve tekrarsız deste.',
+    'Sohbet üstünde sabit WhatsApp tarzı oylamalı etkinlik kartı, Denizci rozeti ve Windows otomatik başlatma.',
   ],
 };
 
@@ -124,6 +127,17 @@ const APP_VERSION_INFO = {
 app.get('/api/version', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, max-age=0');
   res.json(APP_VERSION_INFO);
+});
+
+// Serve live voice overlay HUD HTML so overlay visual tweaks never require a new .exe
+app.get('/desktop-overlay.html', (_req, res) => {
+  const overlayPath = path.join(__dirname, 'desktop', 'overlay.html');
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  if (fs.existsSync(overlayPath)) {
+    res.sendFile(overlayPath);
+  } else {
+    res.status(404).send('Not found');
+  }
 });
 
 // Direct YouTube search helper (no API key needed; parses public ytInitialData)

@@ -4,7 +4,9 @@ contextBridge.exposeInMainWorld('bunkerDesktop', {
   isDesktop: true,
   supportsRealYouTube: true,
   supportsOverlay: true,
+  supportsAutoUpdate: true,
   version: '1.1.0',
+  desktopBuild: 2,
   setTitleBarColors: (colors) => {
     if (!colors || typeof colors !== 'object') return;
     ipcRenderer.send('bunker:titlebar-colors', {
@@ -36,6 +38,15 @@ contextBridge.exposeInMainWorld('bunkerDesktop', {
     const listener = (_event, gameName) => cb(typeof gameName === 'string' ? gameName : '');
     ipcRenderer.on('bunker:playing-game', listener);
     return () => ipcRenderer.removeListener('bunker:playing-game', listener);
+  },
+  getDesktopUpdateStatus: () => ipcRenderer.invoke('bunker:get-desktop-update-status'),
+  checkDesktopUpdate: () => ipcRenderer.invoke('bunker:check-desktop-update'),
+  installDesktopUpdate: () => ipcRenderer.invoke('bunker:install-desktop-update'),
+  onDesktopUpdateStatus: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_event, status) => cb(status);
+    ipcRenderer.on('bunker:desktop-update-status', listener);
+    return () => ipcRenderer.removeListener('bunker:desktop-update-status', listener);
   },
   getAutoStart: () => ipcRenderer.invoke('bunker:get-autostart'),
   setAutoStart: (opts) =>
