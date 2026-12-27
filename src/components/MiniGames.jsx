@@ -26,6 +26,8 @@ import {
   Flame,
   ArrowLeft,
   Home,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 
 let ytApiPromise = null;
@@ -746,9 +748,11 @@ export default function MiniGames({
   const [ytPickMode, setYtPickMode] = useState('play'); // 'play' | 'queue'
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [scoreTab, setScoreTab] = useState('round'); // 'round' | 'alltime'
+  const [isDrawFullscreen, setIsDrawFullscreen] = useState(false);
 
   const isDesktopRealYT = Boolean(typeof window !== 'undefined' && window.bunkerDesktop?.supportsRealYouTube);
 
+  const garticShellRef = useRef(null);
   const canvasRef = useRef(null);
   const baseCanvasRef = useRef(null);
   const drawnCountRef = useRef(0);
@@ -793,6 +797,46 @@ export default function MiniGames({
     const t = setInterval(tick, 500);
     return () => clearInterval(t);
   }, [drawGame.active, drawGame.roundEndsAt]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setIsDrawFullscreen(false);
+      }
+    };
+    const onEsc = (e) => {
+      if (e.key === 'Escape' && isDrawFullscreen && !document.fullscreenElement) {
+        setIsDrawFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [isDrawFullscreen]);
+
+  const toggleDrawFullscreen = useCallback(async () => {
+    if (isDrawFullscreen) {
+      setIsDrawFullscreen(false);
+      if (document.fullscreenElement && document.exitFullscreen) {
+        try {
+          await document.exitFullscreen();
+        } catch {}
+      }
+      return;
+    }
+    setIsDrawFullscreen(true);
+    const el = garticShellRef.current;
+    if (el && typeof el.requestFullscreen === 'function') {
+      try {
+        await el.requestFullscreen();
+      } catch {
+        // Fallback CSS fullscreen (.is-fullscreen) is already active
+      }
+    }
+  }, [isDrawFullscreen]);
 
   // Keep guess feed pinned to the newest bottom message
   useEffect(() => {
@@ -1188,7 +1232,10 @@ export default function MiniGames({
         const timerUrgent = drawGame.active && secondsLeft <= 15;
 
         return (
-        <div className="gartic-shell">
+        <div
+          ref={garticShellRef}
+          className={`gartic-shell ${isDrawFullscreen ? 'is-fullscreen' : ''}`}
+        >
           {/* Gartic Klasik Top Word & Timer Bar */}
           <div className="gartic-topbar">
             <div className="gartic-topbar-left">
@@ -1269,6 +1316,16 @@ export default function MiniGames({
                   </button>
                 </div>
               ) : null}
+              <button
+                type="button"
+                className="btn btn-secondary gartic-fs-btn"
+                title={isDrawFullscreen ? 'Tam ekrandan çık (ESC)' : 'Tam ekran yap'}
+                aria-label={isDrawFullscreen ? 'Tam ekrandan çık' : 'Tam ekran yap'}
+                onClick={toggleDrawFullscreen}
+              >
+                {isDrawFullscreen ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}
+                <span>{isDrawFullscreen ? 'Küçült' : 'Tam Ekran'}</span>
+              </button>
             </div>
           </div>
 

@@ -5485,9 +5485,11 @@
 
   /* Gartic Klasik (Koyu Bunker) — Çiz & Bil 3-Column Arena */
   .gartic-shell {
+    flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
     background: var(--bg-sidebar);
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-lg);
@@ -5495,13 +5497,31 @@
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
   }
 
+  .gartic-shell.is-fullscreen,
+  .gartic-shell:fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: 950;
+    width: 100vw;
+    height: 100vh;
+    border-radius: 0;
+    border: 0;
+    background: var(--bg-shell);
+  }
+
+  .gartic-fs-btn {
+    padding: 6px 10px;
+    font-size: 0.78rem;
+  }
+
   .gartic-topbar {
+    flex-shrink: 0;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 12px 16px;
+    padding: 10px 14px;
     background: var(--bg-elevated);
     border-bottom: 1px solid var(--border-subtle);
   }
@@ -5660,10 +5680,12 @@
   }
 
   .gartic-body {
+    flex: 1;
+    min-height: 0;
     display: grid;
-    grid-template-columns: 224px minmax(0, 1fr) 280px;
-    gap: 12px;
-    padding: 0 12px 12px;
+    grid-template-columns: 186px minmax(0, 1fr) 248px;
+    gap: 10px;
+    padding: 0 10px 10px;
     align-items: stretch;
   }
 
@@ -5675,8 +5697,15 @@
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
     overflow: hidden;
-    min-height: 460px;
-    max-height: 620px;
+    min-height: 480px;
+    height: 100%;
+  }
+
+  .gartic-shell.is-fullscreen .gartic-players-col,
+  .gartic-shell.is-fullscreen .gartic-chat-col,
+  .gartic-shell:fullscreen .gartic-players-col,
+  .gartic-shell:fullscreen .gartic-chat-col {
+    min-height: 0;
   }
 
   .gartic-col-header {
@@ -5732,8 +5761,8 @@
   .gartic-player-card {
     display: flex;
     align-items: center;
-    gap: 9px;
-    padding: 7px 9px;
+    gap: 8px;
+    padding: 6px 8px;
     border-radius: var(--radius-sm);
     background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
@@ -5750,13 +5779,13 @@
   }
 
   .gartic-player-avatar {
-    width: 28px;
-    height: 28px;
+    width: 26px;
+    height: 26px;
     border-radius: 50%;
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     font-weight: 800;
     color: #ffffff;
     flex-shrink: 0;
@@ -5768,7 +5797,7 @@
   }
 
   .gartic-player-name {
-    font-size: 0.8rem;
+    font-size: 0.78rem;
     font-weight: 700;
     color: var(--text-primary);
     overflow: hidden;
@@ -5777,7 +5806,7 @@
   }
 
   .gartic-player-pts {
-    font-size: 0.7rem;
+    font-size: 0.69rem;
     color: var(--text-muted);
     font-weight: 600;
   }
@@ -5792,7 +5821,7 @@
 
   .gartic-player-rank {
     font-family: var(--font-mono);
-    font-size: 0.74rem;
+    font-size: 0.72rem;
     font-weight: 800;
     color: var(--text-muted);
     flex-shrink: 0;
@@ -5805,21 +5834,30 @@
   .gartic-stage-col {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
     min-width: 0;
+    min-height: 0;
   }
 
   .gartic-canvas-wrap {
+    flex: 1;
+    min-height: 500px;
     border-radius: var(--radius-md);
     border: 2px solid var(--border-strong);
     box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.12), 0 8px 24px rgba(0, 0, 0, 0.25);
   }
 
+  .gartic-shell.is-fullscreen .gartic-canvas-wrap,
+  .gartic-shell:fullscreen .gartic-canvas-wrap {
+    min-height: 0;
+  }
+
   .gartic-tool-dock {
+    flex-shrink: 0;
     background: var(--bg-elevated);
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-md);
-    padding: 10px 12px;
+    padding: 8px 10px;
   }
 
   .gartic-guess-feed {
