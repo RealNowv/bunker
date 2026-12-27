@@ -297,15 +297,6 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!user || !activeRoomId) return;
-    if (wsRef.current && wsRef.current.readyState === 1) {
-      try {
-        wsRef.current.send(JSON.stringify({ type: 'profile:update', playingGame: playingGame || '' }));
-      } catch {}
-    }
-  }, [playingGame, user, activeRoomId]);
-
   // Persistent Supabase state
   const [rooms, setRooms] = useState([]);
   const [activeRoomId, setActiveRoomId] = useState(null);
@@ -442,6 +433,15 @@ export default function App() {
 
   // Real-time WebSocket & WebRTC state
   const wsRef = useRef(null);
+
+  useEffect(() => {
+    if (!user || !activeRoomId) return;
+    if (wsRef.current && wsRef.current.readyState === 1) {
+      try {
+        wsRef.current.send(JSON.stringify({ type: 'profile:update', playingGame: playingGame || '' }));
+      } catch {}
+    }
+  }, [playingGame, user, activeRoomId]);
   const meshRef = useRef(null);
   const messagesEndRef = useRef(null);
   const messagesListRef = useRef(null);
