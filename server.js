@@ -643,11 +643,25 @@ function startNextDrawRound(roomId, preferredDrawerUid = null) {
     drawer = players[(prevIdx + 1) % players.length];
   }
 
+  if (!Array.isArray(g.wordDeck) || g.wordDeck.length === 0) {
+    const recentTail = new Set((Array.isArray(g.recentWords) ? g.recentWords : []).slice(-120));
+    const fresh = TURKISH_WORDS.filter((w) => !recentTail.has(w));
+    const cooldown = TURKISH_WORDS.filter((w) => recentTail.has(w));
+    const shuffle = (arr) => {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = crypto.randomInt(0, i + 1);
+        const tmp = arr[i];
+        arr[i] = arr[j];
+        arr[j] = tmp;
+      }
+      return arr;
+    };
+    // pop() draws from the end, so put cooldown words at the start (drawn last)
+    g.wordDeck = [...shuffle(cooldown), ...shuffle(fresh)];
+  }
+  const word = g.wordDeck.pop();
   const recent = Array.isArray(g.recentWords) ? g.recentWords : [];
-  const pool = TURKISH_WORDS.filter((w) => !recent.includes(w));
-  const candidates = pool.length > 0 ? pool : TURKISH_WORDS;
-  const word = candidates[Math.floor(Math.random() * candidates.length)];
-  g.recentWords = [...recent.slice(-299), word];
+  g.recentWords = [...recent.slice(-599), word];
   g.active = true;
   g.drawerId = drawer.clientId;
   g.drawerUid = drawer.uid;

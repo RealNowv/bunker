@@ -745,6 +745,7 @@ export default function MiniGames({
   const [watchView, setWatchView] = useState('home'); // 'home' | 'player'
   const [ytPickMode, setYtPickMode] = useState('play'); // 'play' | 'queue'
   const [secondsLeft, setSecondsLeft] = useState(0);
+  const [scoreTab, setScoreTab] = useState('round'); // 'round' | 'alltime'
 
   const isDesktopRealYT = Boolean(typeof window !== 'undefined' && window.bunkerDesktop?.supportsRealYouTube);
 
@@ -1155,357 +1156,401 @@ export default function MiniGames({
         </button>
       </div>
 
-      {subTab === 'draw' ? (
-        <div className="draw-layout">
-          <div className="canvas-card">
-            <div className="draw-topbar">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                {drawGame.active ? (
-                  <>
-                    <span className="word-pill">
-                      {isDrawer ? (
-                        `KELİMEN: ${drawGame.word}`
-                      ) : (() => {
-                        const rawHint = drawGame.hint || '_ _ _ _';
-                        const wordGroups = rawHint.split('   ').filter(Boolean);
-                        const counts = wordGroups.map((grp) => grp.split(' ').filter(Boolean).length);
-                        return (
-                          <span className="word-hint-wrap">
-                            {wordGroups.map((grp, idx) => (
-                              <React.Fragment key={idx}>
-                                {idx > 0 && <span className="word-hint-gap" aria-label="boşluk" />}
-                                <span className="word-hint-group">{grp}</span>
-                              </React.Fragment>
-                            ))}
-                            <span className="word-hint-count">({counts.join(' + ')})</span>
-                          </span>
-                        );
-                      })()}
-                    </span>
-                    <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                      Çizen: <strong>{drawGame.drawerName}</strong> · ⏱️ {secondsLeft}s
-                    </span>
-                  </>
-                ) : (
-                  <span style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
-                    Oda arkadaşlarınla hızlı çizim-tahmin oyunu başlat!
-                  </span>
-                )}
-              </div>
-              <div style={{ display: 'flex', gap: '8px' }}>
-                {!drawGame.active ? (
-                  <button type="button" className="btn btn-success" onClick={onStartDraw}>
-                    <Play size={15} aria-hidden="true" />
-                    Oyunu Başlat
-                  </button>
-                ) : isAdmin ? (
-                  <>
-                    <button type="button" className="btn btn-success" onClick={onStartDraw}>
-                      <Play size={15} aria-hidden="true" />
-                      Yeni Tur
-                    </button>
-                    <button type="button" className="btn btn-secondary" onClick={onStopDraw}>
-                      Bitir
-                    </button>
-                  </>
-                ) : null}
-              </div>
+      {subTab === 'draw' ? (() => {
+        const roundScoreById = new Map((drawGame.roundScores || []).map((s) => [s.id, s]));
+        const playersList = Array.isArray(drawGame.players) ? drawGame.players : [];
+        const mergedPlayers = new Map();
+        for (const p of playersList) {
+          const sc = roundScoreById.get(p.uid);
+          mergedPlayers.set(p.uid, {
+            uid: p.uid,
+            name: p.displayName || sc?.playerName || 'Oyuncu',
+            color: p.avatarColor || '#5865f2',
+            points: sc?.points || 0,
+            isDrawing: Boolean(drawGame.active && drawGame.drawerUid === p.uid),
+          });
+        }
+        for (const sc of drawGame.roundScores || []) {
+          if (!mergedPlayers.has(sc.id)) {
+            mergedPlayers.set(sc.id, {
+              uid: sc.id,
+              name: sc.playerName || 'Oyuncu',
+              color: '#5865f2',
+              points: sc.points || 0,
+              isDrawing: Boolean(drawGame.active && drawGame.drawerUid === sc.id),
+            });
+          }
+        }
+        const sortedPlayers = Array.from(mergedPlayers.values()).sort(
+          (a, b) => (b.points - a.points) || (b.isDrawing ? 1 : 0) - (a.isDrawing ? 1 : 0) || a.name.localeCompare(b.name, 'tr')
+        );
+        const timerPct = drawGame.active ? Math.max(0, Math.min(100, Math.round((secondsLeft / 85) * 100))) : 0;
+        const timerUrgent = drawGame.active && secondsLeft <= 15;
+
+        return (
+        <div className="gartic-shell">
+          {/* Gartic Klasik Top Word & Timer Bar */}
+          <div className="gartic-topbar">
+            <div className="gartic-topbar-left">
+              <span className={`gartic-status-badge ${drawGame.active ? 'live' : ''}`}>
+                {drawGame.active ? 'CANLI TUR' : 'ÇİZ & BİL'}
+              </span>
+              {drawGame.active ? (
+                <span className="gartic-drawer-label">
+                  Çizen: <strong>{drawGame.drawerName}</strong> ✏️
+                </span>
+              ) : (
+                <span className="gartic-drawer-label">
+                  Oda arkadaşlarınla Gartic tarzı çizim-tahmin oyunu başlat!
+                </span>
+              )}
             </div>
 
-            {Array.isArray(drawGame.players) && drawGame.players.length > 0 && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                <span>Sıradaki Oyuncular ({drawGame.players.length}):</span>
-                {drawGame.players.map((p) => {
-                  const drawingNow = drawGame.active && drawGame.drawerUid === p.uid;
+            <div className="gartic-topbar-center">
+              {drawGame.active ? (
+                isDrawer ? (
+                  <div className="gartic-secret-word">
+                    <span className="gartic-secret-tag">KELİMEN</span>
+                    <strong>{drawGame.word}</strong>
+                  </div>
+                ) : (() => {
+                  const rawHint = drawGame.hint || '_ _ _ _';
+                  const wordGroups = rawHint.split('   ').filter(Boolean);
+                  const counts = wordGroups.map((grp) => grp.split(' ').filter(Boolean).length);
                   return (
-                    <span
-                      key={p.uid}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                        padding: '2px 8px',
-                        borderRadius: '999px',
-                        background: drawingNow ? 'var(--accent-brand-soft)' : 'var(--bg-elevated)',
-                        border: `1px solid ${drawingNow ? 'var(--accent-brand)' : 'var(--border-subtle)'}`,
-                        color: drawingNow ? 'var(--text-primary)' : 'var(--text-secondary)',
-                        fontWeight: drawingNow ? 700 : 500,
-                      }}
-                    >
-                      {drawingNow ? '✏️ ' : ''}
-                      {p.displayName}
-                    </span>
+                    <div className="gartic-letter-tiles" aria-label="Kelime ipucu">
+                      {wordGroups.map((grp, wIdx) => (
+                        <React.Fragment key={wIdx}>
+                          {wIdx > 0 && <span className="gartic-word-space" aria-hidden="true" />}
+                          <span className="gartic-word-group">
+                            {grp.split(' ').filter(Boolean).map((ch, cIdx) => (
+                              <span
+                                key={`${wIdx}-${cIdx}`}
+                                className={`gartic-letter-tile ${ch !== '_' ? 'revealed' : ''}`}
+                              >
+                                {ch === '_' ? '\u00A0' : ch}
+                              </span>
+                            ))}
+                          </span>
+                        </React.Fragment>
+                      ))}
+                      <span className="gartic-letter-count">({counts.join(' + ')})</span>
+                    </div>
                   );
-                })}
-              </div>
-            )}
-
-            <div className="draw-canvas-wrap">
-              <canvas
-                ref={canvasRef}
-                width={900}
-                height={520}
-                className={`draw-canvas ${tool === 'fill' ? 'cursor-bucket' : ''}`}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                onPointerCancel={handlePointerUp}
-              />
+                })()
+              ) : null}
             </div>
 
-            {isDrawer && (
-              <div className="draw-toolbar">
-                <div className="draw-tool-row">
-                  <div className="draw-tool-group" role="group" aria-label="Çizim araçları">
-                    <button
-                      type="button"
-                      className={`tool-btn ${tool === 'pen' ? 'active' : ''}`}
-                      title="Kalem"
-                      aria-label="Kalem"
-                      onClick={() => setTool('pen')}
-                    >
-                      <Pencil size={15} aria-hidden="true" />
-                      <span>Kalem</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`tool-btn ${tool === 'eraser' ? 'active' : ''}`}
-                      title="Silgi"
-                      aria-label="Silgi"
-                      onClick={() => setTool('eraser')}
-                    >
-                      <Eraser size={15} aria-hidden="true" />
-                      <span>Silgi</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`tool-btn ${tool === 'fill' ? 'active' : ''}`}
-                      title="Boya Kovası (Alanı Doldur)"
-                      aria-label="Boya Kovası"
-                      onClick={() => setTool('fill')}
-                    >
-                      <PaintBucket size={15} aria-hidden="true" />
-                      <span>Doldur</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`tool-btn ${tool === 'line' ? 'active' : ''}`}
-                      title="Düz Çizgi"
-                      aria-label="Düz Çizgi"
-                      onClick={() => setTool('line')}
-                    >
-                      <Minus size={15} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className={`tool-btn ${tool === 'rect' ? 'active' : ''}`}
-                      title="Dikdörtgen / Kare"
-                      aria-label="Dikdörtgen"
-                      onClick={() => setTool('rect')}
-                    >
-                      <Square size={14} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className={`tool-btn ${tool === 'circle' ? 'active' : ''}`}
-                      title="Daire / Elips"
-                      aria-label="Daire"
-                      onClick={() => setTool('circle')}
-                    >
-                      <Circle size={14} aria-hidden="true" />
-                    </button>
-                  </div>
-
-                  <div className="draw-tool-group" role="group" aria-label="Fırça kalınlığı">
-                    {QUICK_SIZES.map((sz) => (
-                      <button
-                        key={sz}
-                        type="button"
-                        className={`size-dot-btn ${brushSize === sz ? 'active' : ''}`}
-                        title={`Kalınlık ${sz}px`}
-                        aria-label={`Kalınlık ${sz}`}
-                        onClick={() => setBrushSize(sz)}
-                      >
-                        <span
-                          style={{
-                            width: `${Math.min(18, Math.max(5, Math.round(sz * 0.72)))}px`,
-                            height: `${Math.min(18, Math.max(5, Math.round(sz * 0.72)))}px`,
-                          }}
-                        />
-                      </button>
-                    ))}
-                    <input
-                      type="range"
-                      min="2"
-                      max="34"
-                      value={brushSize}
-                      aria-label="Fırça kalınlığı ayarı"
-                      style={{ width: '76px', accentColor: 'var(--accent-brand)' }}
-                      onChange={(e) => setBrushSize(Number(e.target.value))}
+            <div className="gartic-topbar-right">
+              {drawGame.active && (
+                <div className="gartic-timer-wrap" aria-label={`Kalan süre ${secondsLeft} saniye`}>
+                  <div className="gartic-timer-track">
+                    <div
+                      className={`gartic-timer-fill ${timerUrgent ? 'urgent' : ''}`}
+                      style={{ width: `${timerPct}%` }}
                     />
                   </div>
-
-                  <div className="draw-tool-group" style={{ marginInlineStart: 'auto' }}>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      style={{ padding: '6px 10px', fontSize: '0.8rem' }}
-                      disabled={(drawGame.strokes || []).length === 0}
-                      title="Son hamleyi geri al (Ctrl+Z)"
-                      onClick={onUndoCanvas}
-                    >
-                      <Undo2 size={14} aria-hidden="true" />
-                      Geri Al
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      style={{ padding: '6px 10px', fontSize: '0.8rem', color: 'var(--accent-red)' }}
-                      onClick={onClearCanvas}
-                    >
-                      <Trash2 size={14} aria-hidden="true" />
-                      Temizle
-                    </button>
-                  </div>
+                  <span className={`gartic-timer-pill ${timerUrgent ? 'urgent' : ''}`}>{secondsLeft}s</span>
                 </div>
-
-                <div className="color-palette" role="group" aria-label="Renk paleti">
-                  {BRUSH_COLORS.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      className={`color-swatch ${color === c && tool !== 'eraser' ? 'active' : ''} ${
-                        c === '#ffffff' ? 'swatch-white' : ''
-                      }`}
-                      style={{ backgroundColor: c }}
-                      aria-label={`Kalem rengi ${c}`}
-                      onClick={() => {
-                        setColor(c);
-                        if (tool === 'eraser') setTool('pen');
-                      }}
-                    />
-                  ))}
+              )}
+              {!drawGame.active ? (
+                <button type="button" className="btn btn-success" onClick={onStartDraw}>
+                  <Play size={15} aria-hidden="true" />
+                  Oyunu Başlat
+                </button>
+              ) : isAdmin ? (
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <button type="button" className="btn btn-success" style={{ padding: '6px 10px', fontSize: '0.78rem' }} onClick={onStartDraw}>
+                    <Play size={14} aria-hidden="true" />
+                    Yeni Tur
+                  </button>
+                  <button type="button" className="btn btn-secondary" style={{ padding: '6px 10px', fontSize: '0.78rem' }} onClick={onStopDraw}>
+                    Bitir
+                  </button>
                 </div>
-              </div>
-            )}
+              ) : null}
+            </div>
           </div>
 
-          <div className="game-side-col">
-            <div className="game-box">
-              <strong style={{ fontSize: '0.86rem' }}>💬 Tahmin Sohbeti</strong>
-              <div ref={guessFeedRef} className="guess-feed scroller">
+          {/* Gartic Klasik 3-Column Body */}
+          <div className="gartic-body">
+            {/* Left Column: Players & Live / All-Time Leaderboard */}
+            <aside className="gartic-players-col">
+              <div className="gartic-col-header">
+                <div className="gartic-score-tabs" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={scoreTab === 'round'}
+                    className={`gartic-score-tab ${scoreTab === 'round' ? 'active' : ''}`}
+                    onClick={() => setScoreTab('round')}
+                  >
+                    Oyuncular ({sortedPlayers.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={scoreTab === 'alltime'}
+                    className={`gartic-score-tab ${scoreTab === 'alltime' ? 'active' : ''}`}
+                    onClick={() => setScoreTab('alltime')}
+                  >
+                    <Trophy size={12} aria-hidden="true" />
+                    All-Time
+                  </button>
+                </div>
+              </div>
+
+              <div className="gartic-players-list scroller">
+                {scoreTab === 'round' ? (
+                  sortedPlayers.length === 0 ? (
+                    <div className="gartic-empty-note">
+                      Çiz &amp; Bil ekranına giren oyuncular burada görünür.
+                    </div>
+                  ) : (
+                    sortedPlayers.map((p, idx) => (
+                      <div
+                        key={p.uid}
+                        className={`gartic-player-card ${p.isDrawing ? 'drawing' : ''} ${p.points > 0 && !p.isDrawing ? 'scored' : ''}`}
+                      >
+                        <div className="gartic-player-avatar" style={{ background: p.color }}>
+                          {(p.name || '?').trim().charAt(0).toUpperCase()}
+                        </div>
+                        <div className="gartic-player-meta">
+                          <div className="gartic-player-name">
+                            {p.name}
+                            {p.isDrawing && <span className="gartic-drawing-tag"> ✏️</span>}
+                          </div>
+                          <div className="gartic-player-pts">
+                            {p.points > 0 ? `${p.points} puan` : p.isDrawing ? 'Çiziyor...' : '0 puan'}
+                          </div>
+                        </div>
+                        <span className={`gartic-player-rank ${idx === 0 && p.points > 0 ? 'first' : ''}`}>
+                          #{idx + 1}
+                        </span>
+                      </div>
+                    ))
+                  )
+                ) : scores.length === 0 ? (
+                  <div className="gartic-empty-note">
+                    Henüz tüm zamanlar skoru yok. Doğru tahmin edenler burada sıralanır!
+                  </div>
+                ) : (
+                  scores.slice(0, 12).map((sc, idx) => (
+                    <div key={sc.id} className={`gartic-player-card ${idx === 0 ? 'drawing' : ''}`}>
+                      <div className="gartic-player-avatar" style={{ background: idx === 0 ? '#f59e0b' : '#3b82f6' }}>
+                        {(sc.playerName || '?').trim().charAt(0).toUpperCase()}
+                      </div>
+                      <div className="gartic-player-meta">
+                        <div className="gartic-player-name">{sc.playerName}</div>
+                        <div className="gartic-player-pts" style={{ color: 'var(--accent-yellow)' }}>
+                          {sc.points} puan
+                        </div>
+                      </div>
+                      <span className={`gartic-player-rank ${idx === 0 ? 'first' : ''}`}>#{idx + 1}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </aside>
+
+            {/* Center Column: Pure White Canvas + Floating Tool Dock */}
+            <div className="gartic-stage-col">
+              <div className="draw-canvas-wrap gartic-canvas-wrap">
+                <canvas
+                  ref={canvasRef}
+                  width={900}
+                  height={520}
+                  className={`draw-canvas ${tool === 'fill' ? 'cursor-bucket' : ''}`}
+                  onPointerDown={handlePointerDown}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  onPointerCancel={handlePointerUp}
+                />
+              </div>
+
+              {isDrawer && (
+                <div className="draw-toolbar gartic-tool-dock">
+                  <div className="draw-tool-row">
+                    <div className="draw-tool-group" role="group" aria-label="Çizim araçları">
+                      <button
+                        type="button"
+                        className={`tool-btn ${tool === 'pen' ? 'active' : ''}`}
+                        title="Kalem"
+                        aria-label="Kalem"
+                        onClick={() => setTool('pen')}
+                      >
+                        <Pencil size={15} aria-hidden="true" />
+                        <span>Kalem</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`tool-btn ${tool === 'eraser' ? 'active' : ''}`}
+                        title="Silgi"
+                        aria-label="Silgi"
+                        onClick={() => setTool('eraser')}
+                      >
+                        <Eraser size={15} aria-hidden="true" />
+                        <span>Silgi</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`tool-btn ${tool === 'fill' ? 'active' : ''}`}
+                        title="Boya Kovası (Alanı Doldur)"
+                        aria-label="Boya Kovası"
+                        onClick={() => setTool('fill')}
+                      >
+                        <PaintBucket size={15} aria-hidden="true" />
+                        <span>Doldur</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`tool-btn ${tool === 'line' ? 'active' : ''}`}
+                        title="Düz Çizgi"
+                        aria-label="Düz Çizgi"
+                        onClick={() => setTool('line')}
+                      >
+                        <Minus size={15} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className={`tool-btn ${tool === 'rect' ? 'active' : ''}`}
+                        title="Dikdörtgen / Kare"
+                        aria-label="Dikdörtgen"
+                        onClick={() => setTool('rect')}
+                      >
+                        <Square size={14} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className={`tool-btn ${tool === 'circle' ? 'active' : ''}`}
+                        title="Daire / Elips"
+                        aria-label="Daire"
+                        onClick={() => setTool('circle')}
+                      >
+                        <Circle size={14} aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    <div className="draw-tool-group" role="group" aria-label="Fırça kalınlığı">
+                      {QUICK_SIZES.map((sz) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          className={`size-dot-btn ${brushSize === sz ? 'active' : ''}`}
+                          title={`Kalınlık ${sz}px`}
+                          aria-label={`Kalınlık ${sz}`}
+                          onClick={() => setBrushSize(sz)}
+                        >
+                          <span
+                            style={{
+                              width: `${Math.min(18, Math.max(5, Math.round(sz * 0.72)))}px`,
+                              height: `${Math.min(18, Math.max(5, Math.round(sz * 0.72)))}px`,
+                            }}
+                          />
+                        </button>
+                      ))}
+                      <input
+                        type="range"
+                        min="2"
+                        max="34"
+                        value={brushSize}
+                        aria-label="Fırça kalınlığı ayarı"
+                        style={{ width: '76px', accentColor: 'var(--accent-brand)' }}
+                        onChange={(e) => setBrushSize(Number(e.target.value))}
+                      />
+                    </div>
+
+                    <div className="draw-tool-group" style={{ marginInlineStart: 'auto' }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ padding: '6px 10px', fontSize: '0.8rem' }}
+                        disabled={(drawGame.strokes || []).length === 0}
+                        title="Son hamleyi geri al (Ctrl+Z)"
+                        onClick={onUndoCanvas}
+                      >
+                        <Undo2 size={14} aria-hidden="true" />
+                        Geri Al
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ padding: '6px 10px', fontSize: '0.8rem', color: 'var(--accent-red)' }}
+                        onClick={onClearCanvas}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                        Temizle
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="color-palette" role="group" aria-label="Renk paleti">
+                    {BRUSH_COLORS.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        className={`color-swatch ${color === c && tool !== 'eraser' ? 'active' : ''} ${
+                          c === '#ffffff' ? 'swatch-white' : ''
+                        }`}
+                        style={{ backgroundColor: c }}
+                        aria-label={`Kalem rengi ${c}`}
+                        onClick={() => {
+                          setColor(c);
+                          if (tool === 'eraser') setTool('pen');
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Right Column: Live Guess Chat */}
+            <aside className="gartic-chat-col">
+              <div className="gartic-col-header">
+                <strong style={{ fontSize: '0.82rem', letterSpacing: '0.03em' }}>💬 TAHMİNLER</strong>
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Canlı</span>
+              </div>
+              <div ref={guessFeedRef} className="gartic-guess-feed scroller">
                 {drawFeed.length === 0 && (
-                  <span style={{ color: 'var(--text-muted)' }}>Tahminler burada görünür...</span>
+                  <div className="gartic-empty-note">Tahminler ve ipuçları burada görünür...</div>
                 )}
                 {drawFeed.map((item, idx) => (
                   <div
                     key={idx}
-                    style={{
-                      color:
-                        item.kind === 'correct'
-                          ? 'var(--accent-green)'
-                          : item.kind === 'notice'
-                            ? 'var(--accent-yellow)'
-                            : 'var(--text-primary)',
-                      fontWeight: item.kind ? 600 : 400,
-                      wordBreak: 'break-word',
-                    }}
+                    className={`gartic-feed-item ${
+                      item.kind === 'correct' ? 'correct' : item.kind === 'notice' ? 'notice' : ''
+                    }`}
                   >
                     {item.senderName ? <strong>{item.senderName}: </strong> : null}
-                    {item.text}
+                    <span>{item.text}</span>
                   </div>
                 ))}
               </div>
-              <form onSubmit={submitGuess} style={{ display: 'flex', gap: '6px' }}>
+              <form className="gartic-guess-form" onSubmit={submitGuess}>
                 <input
                   className="text-input"
                   type="text"
                   maxLength={80}
-                  placeholder={isDrawer ? 'Şu an sen çiziyorsun...' : 'Kelimeyi tahmin et...'}
+                  placeholder={isDrawer ? 'Şu an sen çiziyorsun...' : 'Tahminini yaz...'}
                   disabled={isDrawer}
                   value={guessText}
                   onChange={(e) => setGuessText(e.target.value)}
                 />
-                <button type="submit" className="btn btn-primary" disabled={isDrawer || !guessText.trim()} aria-label="Tahmin gönder">
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={isDrawer || !guessText.trim()}
+                  aria-label="Tahmin gönder"
+                >
                   <Send size={15} aria-hidden="true" />
                 </button>
               </form>
-            </div>
-
-            <div className="game-box">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <Trophy size={16} color="var(--accent-green)" aria-hidden="true" />
-                  <strong style={{ fontSize: '0.86rem' }}>Bu Oyun Liderlik Tablosu</strong>
-                </span>
-                <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Oyun boyunca sürer</span>
-              </div>
-              {(!drawGame.roundScores || drawGame.roundScores.length === 0) ? (
-                <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-                  Bu oyunda henüz puan alan yok. Doğru bilenler burada sıralanır!
-                </span>
-              ) : (
-                <ul style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  {drawGame.roundScores.slice(0, 6).map((sc, i) => (
-                    <li
-                      key={sc.id}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        fontSize: '0.84rem',
-                        padding: '5px 8px',
-                        borderRadius: '6px',
-                        background: 'var(--bg-elevated)',
-                      }}
-                    >
-                      <span>
-                        <strong>#{i + 1}</strong> {sc.playerName}
-                      </span>
-                      <span style={{ color: 'var(--accent-green)', fontWeight: 700 }}>+{sc.points} p</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-
-            <div className="game-box">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                  <Trophy size={16} color="var(--accent-yellow)" aria-hidden="true" />
-                  <strong style={{ fontSize: '0.86rem' }}>All-Time Liderlik Tablosu</strong>
-                </span>
-                <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Tüm zamanlar</span>
-              </div>
-              {scores.length === 0 ? (
-                <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-                  Henüz puan yok. Doğru tahmin edenler burada sıralanır!
-                </span>
-              ) : (
-                <ul style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  {scores.slice(0, 6).map((sc, i) => (
-                    <li
-                      key={sc.id}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        fontSize: '0.84rem',
-                        padding: '5px 8px',
-                        borderRadius: '6px',
-                        background: 'var(--bg-elevated)',
-                      }}
-                    >
-                      <span>
-                        <strong>#{i + 1}</strong> {sc.playerName}
-                      </span>
-                      <span style={{ color: 'var(--accent-yellow)', fontWeight: 700 }}>{sc.points} p</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            </aside>
           </div>
         </div>
-      ) : watchView === 'home' ? (
+        );
+      })() : watchView === 'home' ? (
         isDesktopRealYT ? (
           <RealYouTubeWebview
             onPickVideo={handleRealYouTubePick}
