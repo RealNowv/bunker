@@ -67,7 +67,7 @@ export function OwnerBadgeIcon({ size = 15, className = '', title = 'Oda Kurucus
 }
 
 /**
- * 12 Custom Bunker SVG Badges
+ * 13 Custom Bunker SVG Badges
  * - adminOnly: true -> Yönetici tarafından sağ tık -> Rozetleri Yönet ile verilir
  * - adminOnly: false -> Üyeler kendi profil ayarlarından seçebilir (yönetici de verebilir)
  */
@@ -361,6 +361,43 @@ export const BUNKER_BADGES = [
           strokeWidth="1.8"
         />
         <path d="M7.5 5.5V18.5M16.5 5.5V18.5M3.5 9.8H7.5M3.5 14.2H7.5M16.5 9.8H20.5M16.5 14.2H20.5" stroke="#fda4af" strokeWidth="1.4" />
+      </svg>
+    ),
+  },
+  {
+    id: 'sailor',
+    name: 'Denizci',
+    kind: 'Deniz',
+    desc: 'Açık denizlerin ve mavi suların kaptanı',
+    color: '#2563eb',
+    adminOnly: false,
+    renderSvg: (s = 16) => (
+      <svg width={s} height={s} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle
+          cx="12"
+          cy="12"
+          r="9.5"
+          fill="#2563eb"
+          fillOpacity="0.22"
+          stroke="#3b82f6"
+          strokeWidth="1.6"
+        />
+        <circle cx="12" cy="6.4" r="1.7" stroke="#93c5fd" strokeWidth="1.6" />
+        <path d="M12 8.2V18.2" stroke="#bfdbfe" strokeWidth="1.8" strokeLinecap="round" />
+        <path d="M8.8 11.2H15.2" stroke="#93c5fd" strokeWidth="1.7" strokeLinecap="round" />
+        <path
+          d="M6.8 14.2C7.3 16.9 9.4 18.4 12 18.4C14.6 18.4 16.7 16.9 17.2 14.2"
+          stroke="#60a5fa"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+        />
+        <path
+          d="M5.7 15.1L6.8 13.7L8.2 14.9M18.3 15.1L17.2 13.7L15.8 14.9"
+          stroke="#bfdbfe"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
       </svg>
     ),
   },

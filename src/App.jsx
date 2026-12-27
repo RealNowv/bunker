@@ -35,6 +35,7 @@ import {
   Music2,
   Bell,
   BellOff,
+  BarChart3,
 } from 'lucide-react';
 import {
   supabase,
@@ -57,6 +58,7 @@ import DmView from './components/DmView.jsx';
 import Avatar from './components/Avatar.jsx';
 import UserContextMenu from './components/UserContextMenu.jsx';
 import UserProfilePopout from './components/UserProfilePopout.jsx';
+import { ChannelEventCard, CreateEventModal } from './components/ChannelEventCard.jsx';
 import { AdminBadgeIcon, OwnerBadgeIcon, CustomBadgeIcon } from './components/BadgeIcons.jsx';
 import { loadSavedTheme, applyTheme } from './themes.js';
 import {
@@ -168,6 +170,64 @@ function mapScore(row) {
   };
 }
 
+function AdminPanel({ onClose }) {
+  const [users, setUsers] = useState([]);
+  const [query, setQuery] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(true);
+
+  async function load() {
+    setBusy(true);
+    const { data, error } = await supabase.rpc('admin_kullanicilar');
+    setError(error ? error.message : '');
+    setUsers(data || []);
+    setBusy(false);
+  }
+
+  useEffect(() => { load(); }, []);
+
+  async function toggleBan(u, name) {
+    if (!window.confirm(`${name} ${u.banli ? 'banı kaldırılsın' : 'sistemden banlansın'} mı?`)) return;
+    setBusy(true);
+    const { error } = await supabase.rpc('admin_ban', { hedef: u.id, banla: !u.banli });
+    if (error) {
+      setError(error.message);
+      setBusy(false);
+    } else {
+      await load();
+    }
+  }
+
+  const list = users.filter((u) => (u.email || '').toLowerCase().includes(query.toLowerCase()));
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+      <div style={{ width: 'min(520px, 100%)', maxHeight: '80vh', display: 'flex', flexDirection: 'column', gap: 10, padding: 16, borderRadius: 12, background: '#2b2d31', color: '#f2f3f5' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <strong>Kullanıcılar ({users.length})</strong>
+          <button type="button" className="icon-btn" aria-label="Kapat" onClick={onClose}><X size={16} /></button>
+        </div>
+        <input className="text-input" placeholder="Kullanıcı ara..." value={query} onChange={(e) => setQuery(e.target.value)} />
+        {error && <div role="alert" style={{ color: '#f87171' }}>{error}</div>}
+        {busy && <div>Yükleniyor...</div>}
+        <div className="scroller" style={{ overflowY: 'auto' }}>
+          {list.map((u) => {
+            const name = (u.email || 'isimsiz').split('@')[0];
+            return (
+              <div key={u.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0' }}>
+                <span>{name} {u.banli && '🚫'}</span>
+                <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => toggleBan(u, name)}>
+                  {u.banli ? 'Banı kaldır' : 'Banla'}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [session, setSession] = useState(null);
   const [authReady, setAuthReady] = useState(false);
@@ -240,6 +300,9 @@ export default function App() {
   const [badgeModalMember, setBadgeModalMember] = useState(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState('login');
+  const [adminPanelOpen, setAdminPanelOpen] = useState(false);
+  const [createEventOpen, setCreateEventOpen] = useState(false);
+  const [channelHasActiveEvent, setChannelHasActiveEvent] = useState(false);
   const [pwaInstallPrompt, setPwaInstallPrompt] = useState(null);
   const [isStandaloneApp, setIsStandaloneApp] = useState(() => {
     if (typeof window === 'undefined') return false;
@@ -3010,6 +3073,13 @@ export default function App() {
           <Link2 size={20} aria-hidden="true" />
         </button>
 
+        {user && profile.isAdmin && (
+          <button type="button" className="rail-btn action" title="Admin Paneli" aria-label="Admin Paneli" onClick={() => setAdminPanelOpen(true)}>
+            🛡️
+          </button>
+        )}
+        {adminPanelOpen && profile.isAdmin && <AdminPanel onClose={() => setAdminPanelOpen(false)} />}
+
         {!isStandaloneApp && (
           <button
             type="button"
@@ -3831,6 +3901,28 @@ export default function App() {
             )}
             {user && !dmMode && activeRoom && mainView === 'chat' && (
               <>
+                {activeTextChannelId && (
+                  <button
+                    type="button"
+                    className={`event-header-btn ${channelHasActiveEvent ? 'has-active' : ''}`}
+                    aria-label="Etkinlik oylaması aç"
+                    title={
+                      channelHasActiveEvent
+                        ? 'Bu kanalda zaten aktif bir etkinlik var'
+                        : 'Yeni etkinlik oylaması aç'
+                    }
+                    onClick={() => {
+                      if (channelHasActiveEvent) {
+                        pushToast('Bu kanalda zaten aktif bir etkinlik var. Yeni açmak için önce mevcut etkinliği kapatın.');
+                        return;
+                      }
+                      setCreateEventOpen(true);
+                    }}
+                  >
+                    <BarChart3 size={15} aria-hidden="true" />
+                    <span>Etkinlik</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className={`icon-btn ${showPinned ? 'success-active' : ''}`}
@@ -4091,6 +4183,15 @@ export default function App() {
                   )}
                 </div>
               )}
+
+              <ChannelEventCard
+                roomId={activeRoomId}
+                channelId={activeTextChannelId}
+                userId={user?.id}
+                isRoomOwner={myRoomPerms.isRoomOwner}
+                onActiveEventChange={setChannelHasActiveEvent}
+                onToast={pushToast}
+              />
 
               <div
                 ref={messagesListRef}
@@ -4871,6 +4972,14 @@ export default function App() {
           pushToast(`🎉 Hoş geldin @${res.username}! Hesabın oluşturuldu.`);
         }}
         onAdminGoogleLogin={signInAdminWithGoogle}
+      />
+      <CreateEventModal
+        open={createEventOpen}
+        roomId={activeRoomId}
+        channelId={activeTextChannelId}
+        userId={user?.id}
+        onClose={() => setCreateEventOpen(false)}
+        onCreated={() => pushToast('📊 Etkinlik oylaması başlatıldı!')}
       />
     </div>
   );
