@@ -997,7 +997,18 @@ export default function App() {
         { event: 'INSERT', schema: 'public', table: 'messages', filter: `channel_id=eq.${activeTextChannelId}` },
         (payload) => {
           const mapped = mapMessage(payload.new);
-          setMessages((prev) => (prev.some((m) => m.id === mapped.id) ? prev : [...prev.slice(-119), mapped]));
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === mapped.id)) return prev;
+            const optIdx = prev.findIndex(
+              (m) => m.isPending && m.authorId === mapped.authorId && m.text === mapped.text
+            );
+            if (optIdx !== -1) {
+              const next = prev.slice();
+              next[optIdx] = mapped;
+              return next;
+            }
+            return [...prev.slice(-119), mapped];
+          });
         }
       )
       .on(
@@ -1145,10 +1156,11 @@ export default function App() {
   const toggleMuteRef = useRef(null);
   const toggleDeafenRef = useRef(null);
 
-  // Global Mute & Deafen Keyboard Shortcuts (in-app + Bunker Desktop globalShortcut)
+  // Global Mute, Deafen & Overlay Keyboard Shortcuts (in-app + Bunker Desktop globalShortcut)
   useEffect(() => {
     const muteKey = voiceSettings.muteShortcut ?? DEFAULT_VOICE_SETTINGS.muteShortcut;
     const deafenKey = voiceSettings.deafenShortcut ?? DEFAULT_VOICE_SETTINGS.deafenShortcut;
+    const overlayKey = voiceSettings.overlayShortcut ?? DEFAULT_VOICE_SETTINGS.overlayShortcut;
 
     const isTypingField = (el) => {
       if (!el) return false;
@@ -1181,7 +1193,11 @@ export default function App() {
     // Sync with Electron globalShortcut if running inside Bunker Desktop (works even inside fullscreen games!)
     let unsubDesktop = null;
     if (typeof window !== 'undefined' && window.bunkerDesktop?.setVoiceShortcuts) {
-      window.bunkerDesktop.setVoiceShortcuts({ mute: muteKey || '', deafen: deafenKey || '' });
+      window.bunkerDesktop.setVoiceShortcuts({
+        mute: muteKey || '',
+        deafen: deafenKey || '',
+        overlay: overlayKey || '',
+      });
       if (typeof window.bunkerDesktop.onVoiceShortcut === 'function') {
         unsubDesktop = window.bunkerDesktop.onVoiceShortcut((action) => {
           if (document.body.dataset.recordingShortcut === 'true') return;
@@ -1195,7 +1211,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       if (typeof unsubDesktop === 'function') unsubDesktop();
     };
-  }, [voiceSettings.muteShortcut, voiceSettings.deafenShortcut]);
+  }, [voiceSettings.muteShortcut, voiceSettings.deafenShortcut, voiceSettings.overlayShortcut]);
 
   const myClientIdRef = useRef(myClientId);
   myClientIdRef.current = myClientId;
@@ -1811,6 +1827,44 @@ export default function App() {
     if (voiceParticipants.length > 0) return voiceParticipants;
     return presence.filter((p) => p.voiceChannelId && p.voiceChannelId === activeVoiceChannelId);
   }, [voiceParticipants, presence, activeVoiceChannelId]);
+
+  // Sync live voice participants & speaking indicator to Bunker Desktop top-left HUD overlay
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.bunkerDesktop?.updateVoiceOverlay !== 'function') {
+      return undefined;
+    }
+    const enabled = voiceSettings.overlayEnabled !== false;
+    if (!activeVoiceChannelId || !enabled) {
+      window.bunkerDesktop.updateVoiceOverlay({ visible: false, participants: [] });
+      return undefined;
+    }
+    const items = activeVoiceParticipants.map((p) => ({
+      id: p.clientId,
+      name: p.name || 'Oyuncu',
+      color: p.color || '#5865f2',
+      avatarUrl: p.avatarUrl || null,
+      speaking: Boolean(speakingMap[p.clientId]),
+      muted: Boolean(p.muted || p.serverMuted || (p.clientId === myClientId && muted)),
+      deafened: Boolean(p.deafened || (p.clientId === myClientId && deafened)),
+    }));
+    window.bunkerDesktop.updateVoiceOverlay({
+      visible: true,
+      onlySpeaking: Boolean(voiceSettings.overlayOnlySpeaking),
+      channelName: activeVoiceChannel?.name || 'Ses Kanalı',
+      participants: items,
+    });
+    return undefined;
+  }, [
+    activeVoiceChannelId,
+    activeVoiceChannel?.name,
+    activeVoiceParticipants,
+    speakingMap,
+    muted,
+    deafened,
+    myClientId,
+    voiceSettings.overlayEnabled,
+    voiceSettings.overlayOnlySpeaking,
+  ]);
   const incomingFriendRequests = useMemo(
     () => friendships.filter((f) => f.status === 'pending' && f.direction === 'incoming'),
     [friendships]
@@ -2108,7 +2162,6 @@ export default function App() {
     const replyRef = replyingTo;
     setChatInput('');
     setReplyingTo(null);
-    scrollChatToBottom(true);
 
     const payload = {
       room_id: activeRoomId,
@@ -2127,9 +2180,33 @@ export default function App() {
         : {}),
     };
 
-    const { error } = await supabase.from('messages').insert(payload);
+    const tempId = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const optimisticMsg = {
+      ...mapMessage({
+        ...payload,
+        id: tempId,
+        created_at: new Date().toISOString(),
+      }),
+      isPending: true,
+    };
+    setMessages((prev) => [...prev.slice(-119), optimisticMsg]);
+    scrollChatToBottom(true);
+
+    const { data, error } = await supabase.from('messages').insert(payload).select().single();
     if (error) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
+      setChatInput((curr) => (curr ? curr : text));
       pushToast(`Mesaj gönderilemedi: ${error.message}`);
+      return;
+    }
+    if (data) {
+      const confirmed = mapMessage(data);
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === confirmed.id)) {
+          return prev.filter((m) => m.id !== tempId);
+        }
+        return prev.map((m) => (m.id === tempId ? confirmed : m));
+      });
     }
   }
 

@@ -13,6 +13,9 @@ const ALLOWED_IN_APP_HOSTS = new Set([
 ]);
 
 let mainWindow = null;
+let overlayWindow = null;
+let lastOverlayState = null;
+let overlayPinnedMain = false;
 let tray = null;
 let isQuitting = false;
 
@@ -175,7 +178,16 @@ function createWindow() {
   mainWindow.on('close', (e) => {
     if (!isQuitting) {
       e.preventDefault();
+      overlayPinnedMain = false;
+      mainWindow.setAlwaysOnTop(false);
       mainWindow.hide();
+    }
+  });
+
+  mainWindow.on('blur', () => {
+    if (overlayPinnedMain && mainWindow && !mainWindow.isDestroyed()) {
+      overlayPinnedMain = false;
+      mainWindow.setAlwaysOnTop(false);
     }
   });
 
@@ -345,6 +357,68 @@ function toElectronAccelerator(shortcutStr) {
   return [...mods, accelKey].join('+');
 }
 
+function ensureOverlayWindow() {
+  if (overlayWindow && !overlayWindow.isDestroyed()) return overlayWindow;
+
+  overlayWindow = new BrowserWindow({
+    x: 16,
+    y: 16,
+    width: 270,
+    height: 440,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    closable: false,
+    focusable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    show: false,
+    alwaysOnTop: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'overlay-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+  try {
+    overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  } catch {}
+
+  overlayWindow.loadFile(path.join(__dirname, 'overlay.html'));
+  overlayWindow.webContents.once('did-finish-load', () => {
+    if (lastOverlayState && overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.webContents.send('bunker:overlay-render', lastOverlayState);
+    }
+  });
+  overlayWindow.on('closed', () => {
+    overlayWindow = null;
+  });
+
+  return overlayWindow;
+}
+
+function toggleInGameOverlayWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isVisible() && mainWindow.isFocused()) {
+    overlayPinnedMain = false;
+    mainWindow.setAlwaysOnTop(false);
+    mainWindow.hide();
+    return;
+  }
+  overlayPinnedMain = true;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.setAlwaysOnTop(true, 'screen-saver');
+  mainWindow.show();
+  mainWindow.focus();
+}
+
 function registerVoiceGlobalShortcuts(payload) {
   for (const acc of registeredVoiceShortcuts) {
     try {
@@ -357,6 +431,7 @@ function registerVoiceGlobalShortcuts(payload) {
   const entries = [
     ['mute', payload.mute],
     ['deafen', payload.deafen],
+    ['overlay', payload.overlay],
   ];
 
   for (const [action, shortcutStr] of entries) {
@@ -364,6 +439,10 @@ function registerVoiceGlobalShortcuts(payload) {
     if (!accel || registeredVoiceShortcuts.has(accel)) continue;
     try {
       const ok = globalShortcut.register(accel, () => {
+        if (action === 'overlay') {
+          toggleInGameOverlayWindow();
+          return;
+        }
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('bunker:voice-shortcut-fired', action);
         }
@@ -375,6 +454,40 @@ function registerVoiceGlobalShortcuts(payload) {
 
 ipcMain.on('bunker:voice-shortcuts', (_event, payload) => {
   registerVoiceGlobalShortcuts(payload);
+});
+
+ipcMain.on('bunker:voice-overlay-state', (_event, payload) => {
+  if (!payload || typeof payload !== 'object') return;
+  const participants = Array.isArray(payload.participants) ? payload.participants : [];
+  const onlySpeaking = Boolean(payload.onlySpeaking);
+  const visibleItems = onlySpeaking ? participants.filter((p) => p && p.speaking) : participants;
+  const shouldShow = Boolean(payload.visible) && visibleItems.length > 0;
+
+  lastOverlayState = {
+    visible: shouldShow,
+    onlySpeaking,
+    channelName: typeof payload.channelName === 'string' ? payload.channelName : '',
+    participants,
+  };
+
+  if (!shouldShow) {
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.webContents.send('bunker:overlay-render', lastOverlayState);
+      if (overlayWindow.isVisible()) overlayWindow.hide();
+    }
+    return;
+  }
+
+  const win = ensureOverlayWindow();
+  if (!win.isDestroyed()) {
+    if (!win.webContents.isLoading()) {
+      win.webContents.send('bunker:overlay-render', lastOverlayState);
+    }
+    win.setAlwaysOnTop(true, 'screen-saver');
+    if (!win.isVisible()) {
+      win.showInactive();
+    }
+  }
 });
 
 function getAutoStartConfigPath() {
@@ -438,6 +551,10 @@ ipcMain.handle('bunker:set-autostart', (_event, payload) => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.destroy();
+    overlayWindow = null;
+  }
 });
 
 app.on('will-quit', () => {

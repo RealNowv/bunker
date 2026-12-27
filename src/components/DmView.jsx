@@ -67,7 +67,18 @@ export default function DmView({
           (row.sender_id === user.id && row.receiver_id === contactId) ||
           (row.sender_id === contactId && row.receiver_id === user.id);
         if (!belongs) return;
-        setMessages((prev) => (prev.some((m) => m.id === row.id) ? prev : [...prev.slice(-99), row]));
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === row.id)) return prev;
+          const optIdx = prev.findIndex(
+            (m) => m._pending && m.sender_id === row.sender_id && m.content === row.content
+          );
+          if (optIdx !== -1) {
+            const next = prev.slice();
+            next[optIdx] = row;
+            return next;
+          }
+          return [...prev.slice(-99), row];
+        });
       })
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'direct_messages' }, (payload) => {
         setMessages((prev) => prev.filter((m) => m.id !== payload.old?.id));
@@ -92,19 +103,37 @@ export default function DmView({
       return;
     }
     setInput('');
-    const { error } = await supabase.from('direct_messages').insert({
+    const payload = {
       sender_id: user.id,
       receiver_id: contactId,
       sender_name: profile.displayName || 'Oyuncu',
       sender_color: profile.avatarColor || '#5865f2',
       sender_avatar_url: profile.avatarUrl || null,
       content: text.slice(0, 1000),
-    });
+    };
+    const tempId = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setMessages((prev) => [
+      ...prev.slice(-99),
+      { ...payload, id: tempId, created_at: new Date().toISOString(), _pending: true },
+    ]);
+
+    const { data, error } = await supabase.from('direct_messages').insert(payload).select().single();
     if (error) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
+      setInput((curr) => (curr ? curr : text));
       const msg = /row-level security/i.test(error.message || '')
         ? 'Özel mesaj göndermek için arkadaş olmalısınız.'
         : error.message;
       onToast?.(`DM gönderilemedi: ${msg}`);
+      return;
+    }
+    if (data) {
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === data.id)) {
+          return prev.filter((m) => m.id !== tempId);
+        }
+        return prev.map((m) => (m.id === tempId ? data : m));
+      });
     }
   }
 

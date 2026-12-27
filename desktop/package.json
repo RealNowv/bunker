@@ -20,6 +20,8 @@
     "files": [
       "main.js",
       "preload.js",
+      "overlay.html",
+      "overlay-preload.js",
       "assets/**/*"
     ],
     "directories": {

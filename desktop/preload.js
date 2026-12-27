@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('bunkerDesktop', {
   isDesktop: true,
   supportsRealYouTube: true,
+  supportsOverlay: true,
   version: '1.1.0',
   setTitleBarColors: (colors) => {
     if (!colors || typeof colors !== 'object') return;
@@ -16,6 +17,7 @@ contextBridge.exposeInMainWorld('bunkerDesktop', {
     ipcRenderer.send('bunker:voice-shortcuts', {
       mute: typeof shortcuts.mute === 'string' ? shortcuts.mute : '',
       deafen: typeof shortcuts.deafen === 'string' ? shortcuts.deafen : '',
+      overlay: typeof shortcuts.overlay === 'string' ? shortcuts.overlay : '',
     });
   },
   onVoiceShortcut: (cb) => {
@@ -23,6 +25,10 @@ contextBridge.exposeInMainWorld('bunkerDesktop', {
     const listener = (_event, action) => cb(action);
     ipcRenderer.on('bunker:voice-shortcut-fired', listener);
     return () => ipcRenderer.removeListener('bunker:voice-shortcut-fired', listener);
+  },
+  updateVoiceOverlay: (state) => {
+    if (!state || typeof state !== 'object') return;
+    ipcRenderer.send('bunker:voice-overlay-state', state);
   },
   getAutoStart: () => ipcRenderer.invoke('bunker:get-autostart'),
   setAutoStart: (opts) =>

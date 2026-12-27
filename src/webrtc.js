@@ -17,28 +17,28 @@ const RTC_CONFIG = {
 
 export const NOISE_SUPPRESSION_PROFILES = {
   standard: {
-    hpFreq: 95,
-    lpFreq: 8500,
-    gateMarginDb: 8,
-    minGateDb: -50,
-    voiceRatioMin: 0.25,
-    holdMs: 280,
+    hpFreq: 75,
+    lpFreq: 16500,
+    gateMarginDb: 7,
+    minGateDb: -52,
+    voiceRatioMin: 0.22,
+    holdMs: 360,
   },
   strong: {
-    hpFreq: 120,
-    lpFreq: 7200,
-    gateMarginDb: 11,
-    minGateDb: -45,
-    voiceRatioMin: 0.33,
-    holdMs: 240,
+    hpFreq: 90,
+    lpFreq: 15000,
+    gateMarginDb: 10,
+    minGateDb: -47,
+    voiceRatioMin: 0.30,
+    holdMs: 340,
   },
   aggressive: {
-    hpFreq: 145,
-    lpFreq: 6400,
-    gateMarginDb: 15,
-    minGateDb: -39,
-    voiceRatioMin: 0.42,
-    holdMs: 200,
+    hpFreq: 110,
+    lpFreq: 13500,
+    gateMarginDb: 13,
+    minGateDb: -41,
+    voiceRatioMin: 0.38,
+    holdMs: 300,
   },
 };
 
@@ -47,6 +47,9 @@ export const DEFAULT_VOICE_SETTINGS = {
   pttKey: 'KeyV',
   muteShortcut: 'Ctrl+Shift+M',
   deafenShortcut: 'Ctrl+Shift+D',
+  overlayEnabled: true,
+  overlayOnlySpeaking: false,
+  overlayShortcut: 'Ctrl+Shift+O',
   audioDeviceId: '',
   audioOutputDeviceId: '',
   inputVolume: 100, // 0..200 (%)
@@ -58,7 +61,7 @@ export const DEFAULT_VOICE_SETTINGS = {
   voiceCompressor: true,
   autoSensitivity: true,
   sensitivityDb: -52, // -80..-10 dB when autoSensitivity === false
-  voiceQuality: 'high', // 'standard' (64k) | 'high' (96k) | 'studio' (128k)
+  voiceQuality: 'high', // 'standard' (64k) | 'high' (128k) | 'studio' (192k)
   voiceSfx: 'police_radio',
   voiceSfxVolume: 40, // 0..100 (%)
   screenResolution: '1080p', // '720p' | '1080p' | '1440p'
@@ -135,13 +138,13 @@ function getScreenTargetBitrate(resolution = '1080p', fps = 60) {
 
 const QUALITY_BITRATES = {
   standard: 64000,
-  high: 96000,
-  studio: 128000,
+  high: 128000,
+  studio: 192000,
 };
 
 function enhanceOpusSdp(sdp, quality = 'high') {
   if (!sdp || typeof sdp !== 'string') return sdp;
-  const bitrate = QUALITY_BITRATES[quality] || 96000;
+  const bitrate = QUALITY_BITRATES[quality] || 128000;
   const stereo = quality === 'studio';
   const lines = sdp.split('\r\n');
   let opusPayload = null;
@@ -157,7 +160,11 @@ function enhanceOpusSdp(sdp, quality = 'high') {
 
   const extraParams = [
     'useinbandfec=1',
+    'usedtx=0',
     'minptime=10',
+    'ptime=20',
+    'maxplaybackrate=48000',
+    'sprop-maxcapturerate=48000',
     `maxaveragebitrate=${bitrate}`,
     ...(stereo ? ['stereo=1', 'sprop-stereo=1'] : ['stereo=0']),
   ];
@@ -230,6 +237,8 @@ export class VoiceMeshManager {
     this.inputSourceNode = null;
     this.highPassNode = null;
     this.lowPassNode = null;
+    this.deMudNode = null;
+    this.presenceNode = null;
     this.compressorNode = null;
     this.inputGainNode = null;
     this.gateGainNode = null;
@@ -259,7 +268,11 @@ export class VoiceMeshManager {
     if (!this.audioCtx) {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (Ctx) {
-        this.audioCtx = new Ctx({ latencyHint: 'interactive' });
+        try {
+          this.audioCtx = new Ctx({ latencyHint: 'interactive', sampleRate: 48000 });
+        } catch {
+          this.audioCtx = new Ctx({ latencyHint: 'interactive' });
+        }
       }
     }
     if (this.audioCtx && this.audioCtx.state === 'suspended') {
@@ -379,8 +392,8 @@ export class VoiceMeshManager {
     }
     if (this.compressorNode && ctx) {
       if (this.settings.voiceCompressor) {
-        this.compressorNode.threshold.setTargetAtTime(-20, now, 0.02);
-        this.compressorNode.ratio.setTargetAtTime(4, now, 0.02);
+        this.compressorNode.threshold.setTargetAtTime(-16, now, 0.02);
+        this.compressorNode.ratio.setTargetAtTime(3, now, 0.02);
       } else {
         this.compressorNode.threshold.setTargetAtTime(0, now, 0.02);
         this.compressorNode.ratio.setTargetAtTime(1, now, 0.02);
@@ -464,25 +477,38 @@ export class VoiceMeshManager {
       const profile = this.getNoiseProfile();
       const src = ctx.createMediaStreamSource(rawStream);
 
-      // 1. High-pass filter (95-145Hz) removes fan rumble, desk thumps, AC hum, and breath pops
+      // 1. High-pass filter (75-110Hz) removes fan rumble, desk thumps, AC hum, and breath pops
       const hp = ctx.createBiquadFilter();
       hp.type = 'highpass';
       hp.frequency.value = this.settings.noiseSuppression ? profile.hpFreq : 10;
-      hp.Q.value = 0.85;
+      hp.Q.value = 0.75;
 
-      // 1b. Low-pass filter (6.4-8.5kHz) attenuates hiss, electronic whine, and sharp keyboard clicks
+      // 1b. Low-pass filter (13.5-16.5kHz) attenuates ultrasonic hiss without muffling speech clarity
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
       lp.frequency.value = this.settings.noiseSuppression ? profile.lpFreq : 20000;
       lp.Q.value = 0.7;
 
-      // 2. Gentle voice compressor evens out volume peaks (prevents ear-piercing shouts)
+      // 1c. Subtle broadcast EQ: reduce boxy room mud (260Hz) and boost vocal presence (3.2kHz)
+      const deMud = ctx.createBiquadFilter();
+      deMud.type = 'peaking';
+      deMud.frequency.value = 260;
+      deMud.Q.value = 1.2;
+      deMud.gain.value = -1.5;
+
+      const presence = ctx.createBiquadFilter();
+      presence.type = 'peaking';
+      presence.frequency.value = 3200;
+      presence.Q.value = 1.1;
+      presence.gain.value = 2.2;
+
+      // 2. Smooth broadcast voice compressor evens out volume peaks without pumping noise
       const comp = ctx.createDynamicsCompressor();
-      comp.threshold.value = this.settings.voiceCompressor ? -20 : 0;
-      comp.knee.value = 18;
-      comp.ratio.value = this.settings.voiceCompressor ? 4 : 1;
-      comp.attack.value = 0.005;
-      comp.release.value = 0.14;
+      comp.threshold.value = this.settings.voiceCompressor ? -16 : 0;
+      comp.knee.value = 24;
+      comp.ratio.value = this.settings.voiceCompressor ? 3 : 1;
+      comp.attack.value = 0.004;
+      comp.release.value = 0.12;
 
       // 3. User Input Volume gain (0..200%)
       const inGain = ctx.createGain();
@@ -501,7 +527,9 @@ export class VoiceMeshManager {
 
       src.connect(hp);
       hp.connect(lp);
-      lp.connect(comp);
+      lp.connect(deMud);
+      deMud.connect(presence);
+      presence.connect(comp);
       comp.connect(inGain);
       inGain.connect(analyser);
       analyser.connect(gateGain);
@@ -510,6 +538,8 @@ export class VoiceMeshManager {
       this.inputSourceNode = src;
       this.highPassNode = hp;
       this.lowPassNode = lp;
+      this.deMudNode = deMud;
+      this.presenceNode = presence;
       this.compressorNode = comp;
       this.inputGainNode = inGain;
       this.localAnalyser = analyser;
@@ -530,6 +560,8 @@ export class VoiceMeshManager {
       this.inputSourceNode?.disconnect();
       this.highPassNode?.disconnect();
       this.lowPassNode?.disconnect();
+      this.deMudNode?.disconnect();
+      this.presenceNode?.disconnect();
       this.compressorNode?.disconnect();
       this.inputGainNode?.disconnect();
       this.localAnalyser?.disconnect();
@@ -538,6 +570,8 @@ export class VoiceMeshManager {
     this.inputSourceNode = null;
     this.highPassNode = null;
     this.lowPassNode = null;
+    this.deMudNode = null;
+    this.presenceNode = null;
     this.compressorNode = null;
     this.inputGainNode = null;
     this.localAnalyser = null;
@@ -573,7 +607,7 @@ export class VoiceMeshManager {
   }
 
   applySenderBitrates() {
-    const maxBitrate = QUALITY_BITRATES[this.settings.voiceQuality] || 96000;
+    const maxBitrate = QUALITY_BITRATES[this.settings.voiceQuality] || 128000;
     for (const entry of this.peers.values()) {
       const sender = entry.audioSender;
       if (!sender || typeof sender.getParameters !== 'function') continue;
@@ -828,7 +862,7 @@ export class VoiceMeshManager {
         const targetGain = !useAnyGate || localActive ? 1 : 0;
         if (this.gateOpen !== Boolean(targetGain)) {
           this.gateOpen = Boolean(targetGain);
-          const ramp = targetGain ? 0.008 : 0.045;
+          const ramp = targetGain ? 0.004 : 0.055;
           this.gateGainNode.gain.setTargetAtTime(targetGain, ctx.currentTime, ramp);
         }
       }

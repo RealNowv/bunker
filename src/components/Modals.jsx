@@ -783,7 +783,12 @@ export function ProfileModal({
   const [deafenShortcut, setDeafenShortcut] = useState(
     mergedVoice.deafenShortcut !== undefined ? mergedVoice.deafenShortcut : DEFAULT_VOICE_SETTINGS.deafenShortcut
   );
-  const [recordingShortcut, setRecordingShortcut] = useState(null); // null | 'mute' | 'deafen'
+  const [overlayEnabled, setOverlayEnabled] = useState(mergedVoice.overlayEnabled !== false);
+  const [overlayOnlySpeaking, setOverlayOnlySpeaking] = useState(Boolean(mergedVoice.overlayOnlySpeaking));
+  const [overlayShortcut, setOverlayShortcut] = useState(
+    mergedVoice.overlayShortcut !== undefined ? mergedVoice.overlayShortcut : DEFAULT_VOICE_SETTINGS.overlayShortcut
+  );
+  const [recordingShortcut, setRecordingShortcut] = useState(null); // null | 'mute' | 'deafen' | 'overlay'
   const [audioDeviceId, setAudioDeviceId] = useState(mergedVoice.audioDeviceId || '');
   const [audioOutputDeviceId, setAudioOutputDeviceId] = useState(mergedVoice.audioOutputDeviceId || '');
   const [inputVolume, setInputVolume] = useState(Number(mergedVoice.inputVolume ?? 100));
@@ -903,6 +908,9 @@ export function ProfileModal({
       setPttKey(mv.pttKey || 'KeyV');
       setMuteShortcut(mv.muteShortcut !== undefined ? mv.muteShortcut : DEFAULT_VOICE_SETTINGS.muteShortcut);
       setDeafenShortcut(mv.deafenShortcut !== undefined ? mv.deafenShortcut : DEFAULT_VOICE_SETTINGS.deafenShortcut);
+      setOverlayEnabled(mv.overlayEnabled !== false);
+      setOverlayOnlySpeaking(Boolean(mv.overlayOnlySpeaking));
+      setOverlayShortcut(mv.overlayShortcut !== undefined ? mv.overlayShortcut : DEFAULT_VOICE_SETTINGS.overlayShortcut);
       setRecordingShortcut(null);
       setAudioDeviceId(mv.audioDeviceId || '');
       setAudioOutputDeviceId(mv.audioOutputDeviceId || '');
@@ -1126,6 +1134,9 @@ export function ProfileModal({
       pttKey,
       muteShortcut,
       deafenShortcut,
+      overlayEnabled,
+      overlayOnlySpeaking,
+      overlayShortcut,
       audioDeviceId,
       audioOutputDeviceId,
       inputVolume,
@@ -1154,7 +1165,7 @@ export function ProfileModal({
   const applyVoiceNowRef = useRef(applyVoiceNow);
   applyVoiceNowRef.current = applyVoiceNow;
 
-  // Interactive key-recorder for Mute & Deafen shortcuts
+  // Interactive key-recorder for Mute, Deafen & Overlay shortcuts
   useEffect(() => {
     if (!recordingShortcut) {
       delete document.body.dataset.recordingShortcut;
@@ -1176,6 +1187,9 @@ export function ProfileModal({
       } else if (recordingShortcut === 'deafen') {
         setDeafenShortcut(formatted);
         applyVoiceNowRef.current({ deafenShortcut: formatted });
+      } else if (recordingShortcut === 'overlay') {
+        setOverlayShortcut(formatted);
+        applyVoiceNowRef.current({ overlayShortcut: formatted });
       }
       setRecordingShortcut(null);
     };
@@ -2189,6 +2203,74 @@ export function ProfileModal({
                     )}
                   </div>
                 </div>
+                <div className="shortcut-row">
+                  <div className="shortcut-info">
+                    <strong>Oyun İçi Arayüzü Aç / Kapat (Overlay)</strong>
+                    <span>Oyundayken Bunker penceresini tek tuşla öne getir veya gizle</span>
+                  </div>
+                  <div className="shortcut-actions">
+                    <span className="shortcut-kbd">
+                      {recordingShortcut === 'overlay' ? 'Tuşa bas... (ESC iptal)' : formatShortcutLabel(overlayShortcut)}
+                    </span>
+                    <button
+                      type="button"
+                      className={`btn ${recordingShortcut === 'overlay' ? 'btn-primary' : 'btn-secondary'}`}
+                      style={{ padding: '5px 10px', fontSize: '0.76rem' }}
+                      onClick={() => setRecordingShortcut((cur) => (cur === 'overlay' ? null : 'overlay'))}
+                    >
+                      {recordingShortcut === 'overlay' ? 'İptal' : 'Tuş Ata'}
+                    </button>
+                    {overlayShortcut && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ padding: '5px 8px', fontSize: '0.74rem' }}
+                        title="Kısayolu temizle"
+                        onClick={() => {
+                          setOverlayShortcut('');
+                          setRecordingShortcut(null);
+                          applyVoiceNow({ overlayShortcut: '' });
+                        }}
+                      >
+                        <X size={13} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <label className="role-perm-row">
+                  <input
+                    type="checkbox"
+                    checked={overlayEnabled}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setOverlayEnabled(next);
+                      applyVoiceNow({ overlayEnabled: next });
+                    }}
+                  />
+                  <div>
+                    <strong>🎮 Sol Üst Oyun İçi Ses Overlay&apos;i (Masaüstü)</strong>
+                    <span>Çerçevesiz (Borderless) oyunlarda sol üstte seste kimin konuştuğunu anlık gösterir</span>
+                  </div>
+                </label>
+
+                {overlayEnabled && (
+                  <label className="role-perm-row">
+                    <input
+                      type="checkbox"
+                      checked={overlayOnlySpeaking}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setOverlayOnlySpeaking(next);
+                        applyVoiceNow({ overlayOnlySpeaking: next });
+                      }}
+                    />
+                    <div>
+                      <strong>Overlay&apos;de sadece konuşanları göster</strong>
+                      <span>Sessizdeki üyeleri gizler, yalnızca o an konuşan kişiyi gösterir</span>
+                    </div>
+                  </label>
+                )}
               </div>
 
               {/* Voice Quality & Audio Processing */}
@@ -2196,7 +2278,7 @@ export function ProfileModal({
                 <strong style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>✨ Ses Kalitesi &amp; İşleme (DSP)</strong>
 
                 <div className="form-field">
-                  <label htmlFor="voice-quality-select">Ses İletim Kalitesi (Opus Bitrate)</label>
+                  <label htmlFor="voice-quality-select">Ses İletim Kalitesi (Opus 48 kHz Fullband)</label>
                   <select
                     id="voice-quality-select"
                     className="text-input"
@@ -2208,8 +2290,8 @@ export function ProfileModal({
                     }}
                   >
                     <option value="standard">Standart (64 kbps — Düşük internet tüketimi)</option>
-                    <option value="high">Yüksek — Discord Kalitesi (96 kbps · Önerilen)</option>
-                    <option value="studio">Stüdyo (128 kbps · Stereo · En yüksek netlik)</option>
+                    <option value="high">Yüksek — Net Ses (128 kbps · 48 kHz · Önerilen)</option>
+                    <option value="studio">Stüdyo (192 kbps · Stereo · En yüksek netlik)</option>
                   </select>
                 </div>
 
