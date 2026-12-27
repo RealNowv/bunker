@@ -1,0 +1,191 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private user display preferences for Bunker",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "description": "Unique lowercase username for non-admin accounts",
+          "pattern": "^[a-z0-9_.]{3,20}$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Custom display name shown to friends",
+          "maxLength": 32
+        },
+        "statusText": {
+          "type": "string",
+          "description": "Custom gaming or mood status text",
+          "maxLength": 60
+        },
+        "statusMode": {
+          "type": "string",
+          "description": "Presence badge mode",
+          "pattern": "^(online|idle|dnd)$"
+        },
+        "avatarColor": {
+          "type": "string",
+          "description": "Hex color for user avatar badge",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO timestamp of last profile update"
+        }
+      },
+      "required": ["displayName", "statusMode", "avatarColor"]
+    },
+    "Room": {
+      "title": "Squad Room",
+      "description": "A private friend-group server containing channels, chat, voice, and games",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Room display name",
+          "maxLength": 50
+        },
+        "icon": {
+          "type": "string",
+          "description": "Short emoji or 2-letter room icon",
+          "maxLength": 8
+        },
+        "inviteCode": {
+          "type": "string",
+          "description": "Uppercase alphanumeric invite code",
+          "pattern": "^[A-Z0-9]{6,10}$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the room creator",
+          "maxLength": 128
+        },
+        "memberIds": {
+          "type": "array",
+          "description": "List of member Firebase Auth UIDs (up to 20)",
+          "items": {
+            "type": "string"
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Creation timestamp"
+        }
+      },
+      "required": ["name", "icon", "inviteCode", "ownerId", "memberIds", "createdAt"]
+    },
+    "Channel": {
+      "title": "Room Channel",
+      "description": "A text or voice channel inside a squad room",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Channel display name",
+          "maxLength": 40
+        },
+        "type": {
+          "type": "string",
+          "description": "Channel category",
+          "pattern": "^(text|voice)$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the member who created the channel",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Creation timestamp"
+        }
+      },
+      "required": ["name", "type", "ownerId", "createdAt"]
+    },
+    "Message": {
+      "title": "Chat Message",
+      "description": "A persistent text message sent in a room channel",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "description": "Firebase Auth UID of message author",
+          "maxLength": 128
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name at send time",
+          "maxLength": 40
+        },
+        "authorColor": {
+          "type": "string",
+          "description": "Avatar accent hex color",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "text": {
+          "type": "string",
+          "description": "Message body text",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Creation timestamp"
+        }
+      },
+      "required": ["authorId", "authorName", "authorColor", "text", "createdAt"]
+    },
+    "GameScore": {
+      "title": "Mini-Game Leaderboard Score",
+      "description": "Server-awarded cumulative mini-game score per player in a room",
+      "type": "object",
+      "properties": {
+        "playerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player",
+          "maxLength": 128
+        },
+        "playerName": {
+          "type": "string",
+          "description": "Player display name",
+          "maxLength": 40
+        },
+        "points": {
+          "type": "number",
+          "description": "Total accumulated points"
+        },
+        "wins": {
+          "type": "number",
+          "description": "Total correct guesses or round wins"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Last score update timestamp"
+        }
+      },
+      "required": ["playerId", "playerName", "points", "wins", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Private user display preferences"
+    },
+    "/rooms/{roomId}": {
+      "schema": "Room",
+      "description": "Squad rooms owned by and shared among friends"
+    },
+    "/rooms/{roomId}/channels/{channelId}": {
+      "schema": "Channel",
+      "description": "Text and voice channels belonging to a room"
+    },
+    "/rooms/{roomId}/channels/{channelId}/messages/{messageId}": {
+      "schema": "Message",
+      "description": "Text chat messages within a channel"
+    },
+    "/rooms/{roomId}/gameScores/{playerId}": {
+      "schema": "GameScore",
+      "description": "Server-managed mini-game leaderboard scores"
+    }
+  }
+}

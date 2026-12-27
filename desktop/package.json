@@ -1,0 +1,42 @@
+{
+  "name": "bunker-desktop",
+  "productName": "Bunker",
+  "version": "1.1.0",
+  "author": "Bunker",
+  "description": "Bunker — Sesli Sohbet, 1080p 120 FPS Ekran Paylaşımı ve Oyun Alanı",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win portable --x64"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "run.cloud.bunker.desktop",
+    "productName": "Bunker",
+    "compression": "normal",
+    "files": [
+      "main.js",
+      "preload.js",
+      "assets/**/*"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "assets/icon.png",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "Bunker-v1.1.exe"
+    }
+  }
+}

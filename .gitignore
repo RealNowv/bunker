@@ -1,0 +1,25 @@
+# Dependencies & build outputs
+node_modules/
+desktop/node_modules/
+dist/
+desktop/dist/
+*.log
+.DS_Store
+
+# Environment & secrets
+.env
+.env.*
+
+# Remote VM home directory files & uploads (not part of Bunker repo)
+.android/
+.bash_logout
+.bashrc
+.cache/
+.config/
+.gemini/
+.gradle/
+.local/
+.npm/
+.profile
+.sudo_as_admin_successful
+upload/

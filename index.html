@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="tr" data-theme="tactical">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0d0f12" />
+    <title>Bunker v1.1 — Sesli Sohbet, Ekran Paylaşımı ve Oyun Alanı</title>
+    <link rel="icon" type="image/png" sizes="64x64" href="/favicon-64x64.png?v=2" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=2" />
+    <link rel="shortcut icon" href="/favicon.ico?v=2" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=2" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta property="og:title" content="Bunker v1.1 — Sesli Sohbet, Ekran Paylaşımı ve Oyun Alanı" />
+    <meta property="og:image" content="/icon-512.png?v=2" />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('bunker_theme');
+          if (t === 'tactical' || t === 'oled' || t === 'espresso' || t === 'nordic' || t === 'cyber' || t === 'amethyst') {
+            document.documentElement.dataset.theme = t;
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

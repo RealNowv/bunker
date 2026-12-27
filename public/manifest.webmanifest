@@ -1,0 +1,40 @@
+{
+  "id": "/",
+  "name": "Bunker v1.1",
+  "short_name": "Bunker v1.1",
+  "description": "Arkadaş grubuna özel sesli sohbet, 1080p 120 FPS ekran paylaşımı ve oyun alanı",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#0b0d0f",
+  "theme_color": "#0d0f12",
+  "categories": ["social", "communication", "games"],
+  "icons": [
+    {
+      "src": "/icon-192.png?v=2",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-192.png?v=2",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icon-512.png?v=2",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png?v=2",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

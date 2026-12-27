@@ -1,0 +1,182 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - /users/{userId}: { username?: string (^[a-z0-9_.]{3,20}$), displayName: string (1..32), statusText?: string (<=60), statusMode: 'online'|'idle'|'dnd', avatarColor: hex '#RRGGBB', updatedAt?: ISO-8601 UTC string }
+// - /rooms/{roomId}: { name: string (1..50), icon: string (1..8), inviteCode: string (^[A-Z0-9]{6,10}$, immutable), ownerId: string (1..128, immutable), memberIds: list<string> (1..20, unique, server-managed on join/leave), createdAt: ISO-8601 UTC string (immutable) }
+// - /rooms/{roomId}/channels/{channelId}: { name: string (1..40), type: 'text'|'voice' (immutable), ownerId: string (1..128, immutable), createdAt: ISO-8601 UTC string (immutable) }
+// - /rooms/{roomId}/channels/{channelId}/messages/{messageId}: { authorId: string (1..128), authorName: string (1..40), authorColor: hex '#RRGGBB', text: string (1..1000), createdAt: ISO-8601 UTC string }
+// - /rooms/{roomId}/gameScores/{playerId}: { playerId, playerName, points, wins, updatedAt } (server-owned via Firebase Admin SDK)
+//
+// Access Matrix:
+// - Auth policy: Admin (dingazemir7@gmail.com with verified Google Sign-In) OR regular users authenticated via Email/Password (username + password). Non-admin Google accounts are denied.
+// - /users/{userId}: get/create/update/delete -> owner only (request.auth.uid == userId); list -> denied.
+// - /rooms/{roomId}: get/list -> room members (request.auth.uid in resource.data.memberIds); create -> authenticated user with ownerId == uid & memberIds == [uid]; update (name/icon only) & delete -> room ownerId only.
+// - /rooms/{roomId}/channels/{channelId}: get/list -> room members; create -> room members (ownerId == uid); update (name only) & delete -> channel owner or room owner.
+// - /rooms/{roomId}/channels/{channelId}/messages/{messageId}: get/list -> room members; create -> room members (authorId == uid, parent channel exists and type == 'text'); update -> denied; delete -> author or room owner.
+// - /rooms/{roomId}/gameScores/{playerId}: get/list -> room members; write -> denied (server-only).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email == 'dingazemir7@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isAuthenticated() {
+      return request.auth != null
+        && (isAdmin() || request.auth.token.firebase.sign_in_provider == 'password');
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidIsoTimestamp(val) {
+      return val is string
+        && val.size() >= 20
+        && val.size() <= 30
+        && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,3})?Z$');
+    }
+
+    function isRoomMember(roomId) {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/rooms/$(roomId))
+        && request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberIds;
+    }
+
+    function isRoomOwner(roomId) {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/rooms/$(roomId))
+        && get(/databases/$(database)/documents/rooms/$(roomId)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['displayName', 'statusMode', 'avatarColor'])
+        && data.keys().hasOnly(['username', 'displayName', 'statusText', 'statusMode', 'avatarColor', 'updatedAt'])
+        && (!('username' in data) || (data.username is string && data.username.matches('^[a-z0-9_.]{3,20}$')))
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 32
+        && (!('statusText' in data) || (data.statusText is string && data.statusText.size() <= 60))
+        && data.statusMode is string
+        && data.statusMode in ['online', 'idle', 'dnd']
+        && data.avatarColor is string
+        && data.avatarColor.matches('^#[0-9a-fA-F]{6}$')
+        && (!('updatedAt' in data) || isValidIsoTimestamp(data.updatedAt));
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll(['name', 'icon', 'inviteCode', 'ownerId', 'memberIds', 'createdAt'])
+        && data.keys().hasOnly(['name', 'icon', 'inviteCode', 'ownerId', 'memberIds', 'createdAt'])
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 50
+        && data.icon is string
+        && data.icon.size() >= 1
+        && data.icon.size() <= 8
+        && data.inviteCode is string
+        && data.inviteCode.matches('^[A-Z0-9]{6,10}$')
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.memberIds is list
+        && data.memberIds.size() >= 1
+        && data.memberIds.size() <= 20
+        && data.memberIds.toSet().size() == data.memberIds.size()
+        && isValidIsoTimestamp(data.createdAt);
+    }
+
+    function isValidChannel(data) {
+      return data.keys().hasAll(['name', 'type', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['name', 'type', 'ownerId', 'createdAt'])
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 40
+        && data.type is string
+        && data.type in ['text', 'voice']
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && isValidIsoTimestamp(data.createdAt);
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['authorId', 'authorName', 'authorColor', 'text', 'createdAt'])
+        && data.keys().hasOnly(['authorId', 'authorName', 'authorColor', 'text', 'createdAt'])
+        && data.authorId is string
+        && data.authorId.size() >= 1
+        && data.authorId.size() <= 128
+        && data.authorName is string
+        && data.authorName.size() >= 1
+        && data.authorName.size() <= 40
+        && data.authorColor is string
+        && data.authorColor.matches('^#[0-9a-fA-F]{6}$')
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 1000
+        && isValidIsoTimestamp(data.createdAt);
+    }
+
+    match /users/{userId} {
+      allow get, delete: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidUserProfile(request.resource.data);
+      allow update: if isOwner(userId)
+        && isValidUserProfile(request.resource.data)
+        && areImmutableFieldsUnchanged(['username']);
+    }
+
+    match /rooms/{roomId} {
+      allow get, list: if isAuthenticated() && request.auth.uid in resource.data.memberIds;
+      allow create: if isAuthenticated()
+        && isValidRoom(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.memberIds == [request.auth.uid];
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && isValidRoom(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'memberIds', 'inviteCode', 'createdAt']);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+
+      match /channels/{channelId} {
+        allow get, list: if isRoomMember(roomId);
+        allow create: if isRoomMember(roomId)
+          && isValidChannel(request.resource.data)
+          && request.resource.data.ownerId == request.auth.uid;
+        allow update: if isRoomMember(roomId)
+          && (resource.data.ownerId == request.auth.uid || isRoomOwner(roomId))
+          && isValidChannel(request.resource.data)
+          && areImmutableFieldsUnchanged(['ownerId', 'type', 'createdAt']);
+        allow delete: if isRoomMember(roomId)
+          && (resource.data.ownerId == request.auth.uid || isRoomOwner(roomId));
+
+        match /messages/{messageId} {
+          allow get, list: if isRoomMember(roomId);
+          allow create: if isRoomMember(roomId)
+            && exists(/databases/$(database)/documents/rooms/$(roomId)/channels/$(channelId))
+            && get(/databases/$(database)/documents/rooms/$(roomId)/channels/$(channelId)).data.type == 'text'
+            && isValidMessage(request.resource.data)
+            && request.resource.data.authorId == request.auth.uid;
+          allow update: if false;
+          allow delete: if isRoomMember(roomId)
+            && (resource.data.authorId == request.auth.uid || isRoomOwner(roomId));
+        }
+      }
+
+      match /gameScores/{playerId} {
+        allow get, list: if isRoomMember(roomId);
+        allow write: if false;
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
