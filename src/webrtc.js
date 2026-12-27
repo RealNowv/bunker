@@ -268,11 +268,7 @@ export class VoiceMeshManager {
     if (!this.audioCtx) {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (Ctx) {
-        try {
-          this.audioCtx = new Ctx({ latencyHint: 'interactive', sampleRate: 48000 });
-        } catch {
-          this.audioCtx = new Ctx({ latencyHint: 'interactive' });
-        }
+        this.audioCtx = new Ctx({ latencyHint: 'interactive' });
       }
     }
     if (this.audioCtx && this.audioCtx.state === 'suspended') {
