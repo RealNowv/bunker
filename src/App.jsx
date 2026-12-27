@@ -1840,10 +1840,10 @@ export default function App() {
     }
     const items = activeVoiceParticipants.map((p) => ({
       id: p.clientId,
-      name: p.name || 'Oyuncu',
-      color: p.color || '#5865f2',
+      name: p.displayName || p.name || 'Oyuncu',
+      color: p.avatarColor || p.color || '#5865f2',
       avatarUrl: p.avatarUrl || null,
-      speaking: Boolean(speakingMap[p.clientId]),
+      speaking: Boolean(speakingMap.get(p.clientId)),
       muted: Boolean(p.muted || p.serverMuted || (p.clientId === myClientId && muted)),
       deafened: Boolean(p.deafened || (p.clientId === myClientId && deafened)),
     }));

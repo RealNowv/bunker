@@ -1,4 +1,5 @@
 const { app, BrowserWindow, Tray, Menu, nativeImage, session, desktopCapturer, shell, ipcMain, globalShortcut } = require('electron');
+const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 
@@ -15,6 +16,9 @@ const ALLOWED_IN_APP_HOSTS = new Set([
 let mainWindow = null;
 let overlayWindow = null;
 let lastOverlayState = null;
+let overlayWanted = false;
+let isInGame = false;
+let gameMonitorProc = null;
 let overlayPinnedMain = false;
 let tray = null;
 let isQuitting = false;
@@ -456,23 +460,86 @@ ipcMain.on('bunker:voice-shortcuts', (_event, payload) => {
   registerVoiceGlobalShortcuts(payload);
 });
 
-ipcMain.on('bunker:voice-overlay-state', (_event, payload) => {
-  if (!payload || typeof payload !== 'object') return;
-  const participants = Array.isArray(payload.participants) ? payload.participants : [];
-  const onlySpeaking = Boolean(payload.onlySpeaking);
-  const visibleItems = onlySpeaking ? participants.filter((p) => p && p.speaking) : participants;
-  const shouldShow = Boolean(payload.visible) && visibleItems.length > 0;
+function discoverWindowsGameDirs() {
+  const dirs = new Set();
+  const addDir = (p) => {
+    if (!p) return;
+    const norm = path.win32.normalize(String(p)).toLowerCase().replace(/\\+$/, '') + '\\';
+    dirs.add(norm);
+  };
 
-  lastOverlayState = {
+  const scanSteamRoot = (steamRoot) => {
+    try {
+      if (!fs.existsSync(steamRoot)) return;
+      addDir(path.win32.join(steamRoot, 'steamapps', 'common'));
+      const vdfPath = path.win32.join(steamRoot, 'steamapps', 'libraryfolders.vdf');
+      if (fs.existsSync(vdfPath)) {
+        const raw = fs.readFileSync(vdfPath, 'utf8');
+        const re = /"path"\s+"([^"]+)"/gi;
+        let m;
+        while ((m = re.exec(raw)) !== null) {
+          const libPath = m[1].replace(/\\\\/g, '\\');
+          addDir(path.win32.join(libPath, 'steamapps', 'common'));
+        }
+      }
+    } catch {}
+  };
+
+  const drives = ['C:', 'D:', 'E:', 'F:', 'G:'];
+  for (const d of drives) {
+    scanSteamRoot(`${d}\\Program Files (x86)\\Steam`);
+    scanSteamRoot(`${d}\\Program Files\\Steam`);
+    scanSteamRoot(`${d}\\Steam`);
+    scanSteamRoot(`${d}\\SteamLibrary`);
+
+    const commonRoots = [
+      `${d}\\Program Files\\Epic Games`,
+      `${d}\\Epic Games`,
+      `${d}\\Riot Games`,
+      `${d}\\XboxGames`,
+      `${d}\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\games`,
+      `${d}\\Ubisoft Game Launcher\\games`,
+      `${d}\\Program Files\\EA Games`,
+      `${d}\\EA Games`,
+      `${d}\\Program Files (x86)\\Battle.net`,
+      `${d}\\Program Files (x86)\\GOG Galaxy\\Games`,
+      `${d}\\GOG Galaxy\\Games`,
+      `${d}\\Program Files\\Rockstar Games`,
+      `${d}\\Rockstar Games`,
+    ];
+    for (const root of commonRoots) {
+      try {
+        if (fs.existsSync(root)) addDir(root);
+      } catch {}
+    }
+  }
+
+  if (process.env.APPDATA) {
+    const mc = path.win32.join(process.env.APPDATA, '.minecraft');
+    try {
+      if (fs.existsSync(mc)) addDir(mc);
+    } catch {}
+  }
+
+  return Array.from(dirs);
+}
+
+function syncOverlayWindow() {
+  const participants = Array.isArray(lastOverlayState?.participants) ? lastOverlayState.participants : [];
+  const onlySpeaking = Boolean(lastOverlayState?.onlySpeaking);
+  const visibleItems = onlySpeaking ? participants.filter((p) => p && p.speaking) : participants;
+  const shouldShow = Boolean(overlayWanted && isInGame && visibleItems.length > 0);
+
+  const renderState = {
     visible: shouldShow,
     onlySpeaking,
-    channelName: typeof payload.channelName === 'string' ? payload.channelName : '',
+    channelName: lastOverlayState?.channelName || '',
     participants,
   };
 
   if (!shouldShow) {
     if (overlayWindow && !overlayWindow.isDestroyed()) {
-      overlayWindow.webContents.send('bunker:overlay-render', lastOverlayState);
+      overlayWindow.webContents.send('bunker:overlay-render', renderState);
       if (overlayWindow.isVisible()) overlayWindow.hide();
     }
     return;
@@ -481,13 +548,205 @@ ipcMain.on('bunker:voice-overlay-state', (_event, payload) => {
   const win = ensureOverlayWindow();
   if (!win.isDestroyed()) {
     if (!win.webContents.isLoading()) {
-      win.webContents.send('bunker:overlay-render', lastOverlayState);
+      win.webContents.send('bunker:overlay-render', renderState);
     }
     win.setAlwaysOnTop(true, 'screen-saver');
     if (!win.isVisible()) {
       win.showInactive();
     }
   }
+}
+
+function stopGameMonitor() {
+  if (gameMonitorProc) {
+    try {
+      gameMonitorProc.kill();
+    } catch {}
+    gameMonitorProc = null;
+  }
+  if (isInGame) {
+    isInGame = false;
+    syncOverlayWindow();
+  }
+}
+
+function startGameMonitor() {
+  if (process.platform !== 'win32') return;
+  if (gameMonitorProc) return;
+
+  const gameDirs = discoverWindowsGameDirs();
+  const psScript = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class BunkerWin32 {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+}
+"@
+
+$gameDirs = New-Object System.Collections.Generic.List[string]
+if ($env:BUNKER_GAME_DIRS) {
+  foreach ($d in ($env:BUNKER_GAME_DIRS -split '\\|')) {
+    if ($d) { $gameDirs.Add($d.ToLowerInvariant()) }
+  }
+}
+try {
+  $sp = (Get-ItemProperty -Path 'HKCU:\\Software\\Valve\\Steam' -Name 'SteamPath' -ErrorAction SilentlyContinue).SteamPath
+  if ($sp) {
+    $spWin = $sp -replace '/', '\\'
+    $common = ($spWin.TrimEnd('\\') + '\\steamapps\\common\\').ToLowerInvariant()
+    if (-not $gameDirs.Contains($common)) { $gameDirs.Add($common) }
+    $vdf = Join-Path $spWin 'steamapps\\libraryfolders.vdf'
+    if (Test-Path $vdf) {
+      $content = Get-Content -Raw -Path $vdf -ErrorAction SilentlyContinue
+      foreach ($m in [regex]::Matches($content, '"path"\\s+"([^"]+)"')) {
+        $lp = ($m.Groups[1].Value -replace '\\\\\\\\', '\\').TrimEnd('\\') + '\\steamapps\\common\\'
+        $lpLow = $lp.ToLowerInvariant()
+        if (-not $gameDirs.Contains($lpLow)) { $gameDirs.Add($lpLow) }
+      }
+    }
+  }
+} catch {}
+
+$ignore = @(
+  'explorer','bunker','electron','chrome','msedge','firefox','opera','brave','vivaldi','arc',
+  'discord','steam','steamwebhelper','epicgameslauncher','riotclientux','riotclientservices',
+  'battle.net','upc','eadesktop','origin','goggalaxy','code','devenv','idea64','notepad','notepad++',
+  'taskmgr','searchhost','shellexperiencehost','startmenuexperiencehost','applicationframehost',
+  'lockapp','textinputhost','cmd','powershell','pwsh','windowsterminal','vlc','spotify','obs64',
+  'obs32','snippingtool','screenclippinghost','mspaint','calc','calculatorapp','winword','excel',
+  'powerpnt','teams','ms-teams','zoom','slack','whatsapp','telegram','dwm','idle','system','conhost'
+)
+
+$knownGames = @(
+  'valorant','valorant-win64-shipping','league of legends','cs2','csgo','dota2','gta5','gtav',
+  'fivem','fivem_b2802_gtaprocess','fivem_gtaprocess','r5apex','fortniteclient-win64-shipping',
+  'tslgame','rocketleague','rustclient','overwatch','javaw','minecraft.windows','robloxplayerbeta',
+  'eldenring','cyberpunk2077','bf2042','cod','rainbowsix','rainbowsix_vulkan','escapefromtarkov',
+  'deadbydaylight-win64-shipping','bg3','bg3_dx11','helldivers2','palworld-win64-shipping',
+  'lethal company','phasmophobia','among us','stardew valley','terraria','metin2client',
+  'knightonline','genshinimpact','starrail','zenlesszonezero','fc24','fc25','fifa23','forzahorizon5',
+  'eurotrucks2','amtrucks','beamng.drive.x64','dayz_x64','arma3_x64','squadgame',
+  'hellletloose-win64-shipping','readyornot-win64-shipping','repo','peak','schedule i'
+)
+
+$last = -1
+while ($true) {
+  $state = 0
+  try {
+    $hwnd = [BunkerWin32]::GetForegroundWindow()
+    if ($hwnd -ne [IntPtr]::Zero) {
+      [uint32]$fgPid = 0
+      [void][BunkerWin32]::GetWindowThreadProcessId($hwnd, [ref]$fgPid)
+      if ($fgPid -gt 0) {
+        $proc = Get-Process -Id $fgPid -ErrorAction SilentlyContinue
+        if ($proc) {
+          $pname = $proc.ProcessName.ToLowerInvariant()
+          if ($ignore -notcontains $pname) {
+            $matched = $false
+            if ($knownGames -contains $pname) {
+              $matched = $true
+            }
+            if (-not $matched) {
+              try {
+                $exe = $proc.MainModule.FileName.ToLowerInvariant()
+                foreach ($gd in $gameDirs) {
+                  if ($exe.StartsWith($gd)) {
+                    $matched = $true
+                    break
+                  }
+                }
+              } catch {}
+            }
+            if (-not $matched) {
+              $rect = New-Object BunkerWin32+RECT
+              if ([BunkerWin32]::GetWindowRect($hwnd, [ref]$rect)) {
+                $w = $rect.Right - $rect.Left
+                $h = $rect.Bottom - $rect.Top
+                $scr = [System.Windows.Forms.Screen]::FromHandle($hwnd).Bounds
+                if ($w -ge ($scr.Width * 0.98) -and $h -ge ($scr.Height * 0.98)) {
+                  $matched = $true
+                }
+              }
+            }
+            if ($matched) { $state = 1 }
+          }
+        }
+      }
+    }
+  } catch {}
+
+  if ($state -ne $last) {
+    [Console]::Out.WriteLine("GAME:$state")
+    [Console]::Out.Flush()
+    $last = $state
+  }
+  Start-Sleep -Milliseconds 1000
+}
+`;
+
+  try {
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psScript],
+      {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: {
+          ...process.env,
+          BUNKER_GAME_DIRS: gameDirs.join('|'),
+        },
+      }
+    );
+    gameMonitorProc = child;
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line === 'GAME:1' || line === 'GAME:0') {
+          const next = line === 'GAME:1';
+          if (isInGame !== next) {
+            isInGame = next;
+            syncOverlayWindow();
+          }
+        }
+      }
+    });
+    child.on('exit', () => {
+      if (gameMonitorProc === child) {
+        gameMonitorProc = null;
+      }
+    });
+  } catch {}
+}
+
+ipcMain.on('bunker:voice-overlay-state', (_event, payload) => {
+  if (!payload || typeof payload !== 'object') return;
+  const participants = Array.isArray(payload.participants) ? payload.participants : [];
+  const onlySpeaking = Boolean(payload.onlySpeaking);
+  overlayWanted = Boolean(payload.visible) && participants.length > 0;
+
+  lastOverlayState = {
+    visible: overlayWanted,
+    onlySpeaking,
+    channelName: typeof payload.channelName === 'string' ? payload.channelName : '',
+    participants,
+  };
+
+  if (overlayWanted) {
+    startGameMonitor();
+  } else {
+    stopGameMonitor();
+  }
+
+  syncOverlayWindow();
 });
 
 function getAutoStartConfigPath() {
@@ -551,6 +810,7 @@ ipcMain.handle('bunker:set-autostart', (_event, payload) => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  stopGameMonitor();
   if (overlayWindow && !overlayWindow.isDestroyed()) {
     overlayWindow.destroy();
     overlayWindow = null;
