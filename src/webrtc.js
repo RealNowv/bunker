@@ -160,11 +160,8 @@ function enhanceOpusSdp(sdp, quality = 'high') {
 
   const extraParams = [
     'useinbandfec=1',
-    'usedtx=0',
     'minptime=10',
-    'ptime=20',
     'maxplaybackrate=48000',
-    'sprop-maxcapturerate=48000',
     `maxaveragebitrate=${bitrate}`,
     ...(stereo ? ['stereo=1', 'sprop-stereo=1'] : ['stereo=0']),
   ];
