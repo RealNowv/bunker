@@ -254,6 +254,41 @@ export default function App() {
     awardedBadges: [],
     isAdmin: false,
   });
+  const [playingGame, setPlayingGame] = useState('');
+  const playingGameRef = useRef('');
+  playingGameRef.current = playingGame;
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.bunkerDesktop) return undefined;
+    let active = true;
+    if (typeof window.bunkerDesktop.getPlayingGame === 'function') {
+      window.bunkerDesktop
+        .getPlayingGame()
+        .then((name) => {
+          if (active && typeof name === 'string') setPlayingGame(name);
+        })
+        .catch(() => {});
+    }
+    const unsub =
+      typeof window.bunkerDesktop.onPlayingGame === 'function'
+        ? window.bunkerDesktop.onPlayingGame((name) => {
+            if (active) setPlayingGame(typeof name === 'string' ? name : '');
+          })
+        : null;
+    return () => {
+      active = false;
+      if (typeof unsub === 'function') unsub();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!user || !activeRoomId) return;
+    if (wsRef.current && wsRef.current.readyState === 1) {
+      try {
+        wsRef.current.send(JSON.stringify({ type: 'profile:update', playingGame: playingGame || '' }));
+      } catch {}
+    }
+  }, [playingGame, user, activeRoomId]);
 
   // Persistent Supabase state
   const [rooms, setRooms] = useState([]);
@@ -1326,6 +1361,7 @@ export default function App() {
               avatarUrl: profileRef.current.avatarUrl || null,
               statusMode: profileRef.current.statusMode,
               statusText: profileRef.current.statusText,
+              playingGame: playingGameRef.current || '',
             })
           );
           stopPing();
@@ -1377,6 +1413,7 @@ export default function App() {
                     avatarUrl: profileRef.current.avatarUrl || null,
                     statusMode: profileRef.current.statusMode,
                     statusText: profileRef.current.statusText,
+                    playingGame: playingGameRef.current || '',
                   })
                 );
               }
@@ -2956,6 +2993,7 @@ export default function App() {
           : live?.avatarUrl || rm?.avatar_url || dm?.avatar_url || rawTarget.avatarUrl || rawTarget.authorAvatarUrl || null,
         statusMode: isSelf ? profile.statusMode : live?.statusMode || rm?.status_mode || dm?.status_mode || 'online',
         statusText: isSelf ? profile.statusText : live?.statusText ?? rm?.status_text ?? dm?.status_text ?? '',
+        playingGame: isSelf ? playingGame : live?.playingGame || rawTarget.playingGame || '',
         isOnline: isSelf ? true : Boolean(live),
         isAdmin: isSelf ? profile.isAdmin : Boolean(rm?.is_admin || dm?.is_admin || live?.isAdmin || rawTarget.isAdmin),
         isOwner: Boolean(rm?.role === 'owner' || activeRoom?.ownerId === uid),
@@ -3811,8 +3849,14 @@ export default function App() {
                 <span className="truncate">{user ? profile.displayName : 'Misafir'}</span>
                 {profile.isAdmin && <AdminBadgeIcon size={14} />}
               </span>
-              <span className="user-sub">
-                {user ? (profile.username ? `@${profile.username}` : profile.statusText) : 'Giriş yapılmadı'}
+              <span className="user-sub" style={user && playingGame ? { color: 'var(--accent-green)', fontWeight: 600 } : undefined}>
+                {user
+                  ? playingGame
+                    ? `🎮 ${playingGame} oynuyor`
+                    : profile.username
+                      ? `@${profile.username}`
+                      : profile.statusText
+                  : 'Giriş yapılmadı'}
               </span>
             </div>
           </button>
@@ -4743,13 +4787,16 @@ export default function App() {
                           awardedBadges: Array.isArray(rm.awarded_badges) ? rm.awarded_badges : [],
                           voiceChannelId: live?.voiceChannelId || null,
                           statusMode: isOnline ? live?.statusMode || 'online' : 'offline',
+                          playingGame: isOnline ? live?.playingGame || '' : '',
                           sub: isMutedMember
                             ? '🔇 Susturuldu'
-                            : live?.voiceChannelId
-                              ? '🔊 Ses kanalında'
-                              : isOnline
-                                ? live?.statusText || 'Çevrimiçi'
-                                : 'Çevrimdışı',
+                            : isOnline && live?.playingGame
+                              ? `🎮 ${live.playingGame} oynuyor`
+                              : live?.voiceChannelId
+                                ? '🔊 Ses kanalında'
+                                : isOnline
+                                  ? live?.statusText || 'Çevrimiçi'
+                                  : 'Çevrimdışı',
                         };
                       })
                     : presence.map((p) => ({
@@ -4773,7 +4820,14 @@ export default function App() {
                         awardedBadges: [],
                         voiceChannelId: p.voiceChannelId,
                         statusMode: p.statusMode || 'online',
-                        sub: p.serverMuted ? '🔇 Susturuldu' : p.voiceChannelId ? '🔊 Ses kanalında' : p.statusText || 'Çevrimiçi',
+                        playingGame: p.playingGame || '',
+                        sub: p.serverMuted
+                          ? '🔇 Susturuldu'
+                          : p.playingGame
+                            ? `🎮 ${p.playingGame} oynuyor`
+                            : p.voiceChannelId
+                              ? '🔊 Ses kanalında'
+                              : p.statusText || 'Çevrimiçi',
                       }));
 
                 const onlineMembers = flatMembers.filter((m) => m.isOnline);

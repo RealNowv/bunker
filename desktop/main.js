@@ -18,6 +18,7 @@ let overlayWindow = null;
 let lastOverlayState = null;
 let overlayWanted = false;
 let isInGame = false;
+let currentPlayingGame = '';
 let gameMonitorProc = null;
 let overlayPinnedMain = false;
 let tray = null;
@@ -272,6 +273,7 @@ app.whenReady().then(() => {
   setupMediaPermissions();
   createTray();
   createWindow();
+  startGameMonitor();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -622,21 +624,91 @@ $ignore = @(
   'powerpnt','teams','ms-teams','zoom','slack','whatsapp','telegram','dwm','idle','system','conhost'
 )
 
-$knownGames = @(
-  'valorant','valorant-win64-shipping','league of legends','cs2','csgo','dota2','gta5','gtav',
-  'fivem','fivem_b2802_gtaprocess','fivem_gtaprocess','r5apex','fortniteclient-win64-shipping',
-  'tslgame','rocketleague','rustclient','overwatch','javaw','minecraft.windows','robloxplayerbeta',
-  'eldenring','cyberpunk2077','bf2042','cod','rainbowsix','rainbowsix_vulkan','escapefromtarkov',
-  'deadbydaylight-win64-shipping','bg3','bg3_dx11','helldivers2','palworld-win64-shipping',
-  'lethal company','phasmophobia','among us','stardew valley','terraria','metin2client',
-  'knightonline','genshinimpact','starrail','zenlesszonezero','fc24','fc25','fifa23','forzahorizon5',
-  'eurotrucks2','amtrucks','beamng.drive.x64','dayz_x64','arma3_x64','squadgame',
-  'hellletloose-win64-shipping','readyornot-win64-shipping','repo','peak','schedule i'
-)
+$gameLabels = @{
+  'valorant' = 'VALORANT'
+  'valorant-win64-shipping' = 'VALORANT'
+  'league of legends' = 'League of Legends'
+  'cs2' = 'Counter-Strike 2'
+  'csgo' = 'Counter-Strike'
+  'dota2' = 'Dota 2'
+  'gta5' = 'Grand Theft Auto V'
+  'gtav' = 'Grand Theft Auto V'
+  'fivem' = 'FiveM'
+  'fivem_gtaprocess' = 'FiveM'
+  'fivem_b2802_gtaprocess' = 'FiveM'
+  'r5apex' = 'Apex Legends'
+  'fortniteclient-win64-shipping' = 'Fortnite'
+  'tslgame' = 'PUBG: BATTLEGROUNDS'
+  'rocketleague' = 'Rocket League'
+  'rustclient' = 'Rust'
+  'overwatch' = 'Overwatch 2'
+  'javaw' = 'Minecraft'
+  'minecraft.windows' = 'Minecraft'
+  'robloxplayerbeta' = 'Roblox'
+  'eldenring' = 'Elden Ring'
+  'cyberpunk2077' = 'Cyberpunk 2077'
+  'bf2042' = 'Battlefield 2042'
+  'cod' = 'Call of Duty'
+  'rainbowsix' = 'Rainbow Six Siege'
+  'rainbowsix_vulkan' = 'Rainbow Six Siege'
+  'escapefromtarkov' = 'Escape from Tarkov'
+  'deadbydaylight-win64-shipping' = 'Dead by Daylight'
+  'bg3' = "Baldur's Gate 3"
+  'bg3_dx11' = "Baldur's Gate 3"
+  'helldivers2' = 'Helldivers 2'
+  'palworld-win64-shipping' = 'Palworld'
+  'lethal company' = 'Lethal Company'
+  'phasmophobia' = 'Phasmophobia'
+  'among us' = 'Among Us'
+  'stardew valley' = 'Stardew Valley'
+  'terraria' = 'Terraria'
+  'metin2client' = 'Metin2'
+  'knightonline' = 'Knight Online'
+  'genshinimpact' = 'Genshin Impact'
+  'starrail' = 'Honkai: Star Rail'
+  'zenlesszonezero' = 'Zenless Zone Zero'
+  'fc24' = 'EA SPORTS FC 24'
+  'fc25' = 'EA SPORTS FC 25'
+  'fifa23' = 'FIFA 23'
+  'forzahorizon5' = 'Forza Horizon 5'
+  'eurotrucks2' = 'Euro Truck Simulator 2'
+  'amtrucks' = 'American Truck Simulator'
+  'beamng.drive.x64' = 'BeamNG.drive'
+  'dayz_x64' = 'DayZ'
+  'arma3_x64' = 'Arma 3'
+  'squadgame' = 'Squad'
+  'hellletloose-win64-shipping' = 'Hell Let Loose'
+  'readyornot-win64-shipping' = 'Ready or Not'
+  'repo' = 'R.E.P.O.'
+  'peak' = 'PEAK'
+  'schedule i' = 'Schedule I'
+}
 
-$last = -1
+function Get-GameTitleFromProc($proc, $exePath) {
+  $pn = $proc.ProcessName.ToLowerInvariant()
+  if ($gameLabels.ContainsKey($pn)) { return $gameLabels[$pn] }
+  if ($exePath) {
+    $low = $exePath.ToLowerInvariant()
+    foreach ($gd in $gameDirs) {
+      if ($low.StartsWith($gd)) {
+        $rest = $exePath.Substring($gd.Length).TrimStart('\\')
+        $folder = ($rest -split '\\\\')[0]
+        if ($folder) { return $folder }
+      }
+    }
+  }
+  $title = ''
+  try { $title = ($proc.MainWindowTitle + '').Trim() } catch {}
+  if ($title.Length -ge 2 -and $title.Length -le 48) { return $title }
+  return $proc.ProcessName
+}
+
+$lastOut = ''
+$tick = 0
+$bgGame = ''
 while ($true) {
-  $state = 0
+  $fgState = 0
+  $fgGame = ''
   try {
     $hwnd = [BunkerWin32]::GetForegroundWindow()
     if ($hwnd -ne [IntPtr]::Zero) {
@@ -647,20 +719,20 @@ while ($true) {
         if ($proc) {
           $pname = $proc.ProcessName.ToLowerInvariant()
           if ($ignore -notcontains $pname) {
+            $exe = ''
+            try { $exe = $proc.MainModule.FileName } catch {}
             $matched = $false
-            if ($knownGames -contains $pname) {
+            if ($gameLabels.ContainsKey($pname)) {
               $matched = $true
             }
-            if (-not $matched) {
-              try {
-                $exe = $proc.MainModule.FileName.ToLowerInvariant()
-                foreach ($gd in $gameDirs) {
-                  if ($exe.StartsWith($gd)) {
-                    $matched = $true
-                    break
-                  }
+            if (-not $matched -and $exe) {
+              $exeLow = $exe.ToLowerInvariant()
+              foreach ($gd in $gameDirs) {
+                if ($exeLow.StartsWith($gd)) {
+                  $matched = $true
+                  break
                 }
-              } catch {}
+              }
             }
             if (-not $matched) {
               $rect = New-Object BunkerWin32+RECT
@@ -673,19 +745,56 @@ while ($true) {
                 }
               }
             }
-            if ($matched) { $state = 1 }
+            if ($matched) {
+              $fgState = 1
+              $fgGame = (Get-GameTitleFromProc $proc $exe) -replace '[\\r\\n\\|]', ' '
+            }
           }
         }
       }
     }
   } catch {}
 
-  if ($state -ne $last) {
-    [Console]::Out.WriteLine("GAME:$state")
-    [Console]::Out.Flush()
-    $last = $state
+  if ($fgGame) {
+    $bgGame = $fgGame
+  } elseif (($tick % 3) -eq 0) {
+    $found = ''
+    try {
+      foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) {
+        $pn = $p.ProcessName.ToLowerInvariant()
+        if ($ignore -contains $pn) { continue }
+        if ($gameLabels.ContainsKey($pn)) {
+          $found = $gameLabels[$pn]
+          break
+        }
+        if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
+          $ex = ''
+          try { $ex = $p.MainModule.FileName } catch {}
+          if ($ex) {
+            $exLow = $ex.ToLowerInvariant()
+            foreach ($gd in $gameDirs) {
+              if ($exLow.StartsWith($gd)) {
+                $found = (Get-GameTitleFromProc $p $ex) -replace '[\\r\\n\\|]', ' '
+                break
+              }
+            }
+          }
+        }
+        if ($found) { break }
+      }
+    } catch {}
+    $bgGame = $found
   }
-  Start-Sleep -Milliseconds 1000
+
+  $playing = if ($fgGame) { $fgGame } else { $bgGame }
+  $outLine = "STATE:$fgState|$playing"
+  if ($outLine -ne $lastOut) {
+    [Console]::Out.WriteLine($outLine)
+    [Console]::Out.Flush()
+    $lastOut = $outLine
+  }
+  $tick++
+  Start-Sleep -Milliseconds 1200
 }
 `;
 
@@ -710,11 +819,21 @@ while ($true) {
       while ((nl = buf.indexOf('\n')) !== -1) {
         const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
-        if (line === 'GAME:1' || line === 'GAME:0') {
-          const next = line === 'GAME:1';
-          if (isInGame !== next) {
-            isInGame = next;
+        if (line.startsWith('STATE:')) {
+          const rest = line.slice(6);
+          const sep = rest.indexOf('|');
+          const fgBit = sep === -1 ? rest : rest.slice(0, sep);
+          const gameTitle = sep === -1 ? '' : rest.slice(sep + 1).trim().slice(0, 60);
+          const nextInGame = fgBit === '1';
+          if (isInGame !== nextInGame) {
+            isInGame = nextInGame;
             syncOverlayWindow();
+          }
+          if (currentPlayingGame !== gameTitle) {
+            currentPlayingGame = gameTitle;
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send('bunker:playing-game', currentPlayingGame);
+            }
           }
         }
       }
@@ -726,6 +845,8 @@ while ($true) {
     });
   } catch {}
 }
+
+ipcMain.handle('bunker:get-playing-game', () => currentPlayingGame);
 
 ipcMain.on('bunker:voice-overlay-state', (_event, payload) => {
   if (!payload || typeof payload !== 'object') return;
@@ -740,12 +861,7 @@ ipcMain.on('bunker:voice-overlay-state', (_event, payload) => {
     participants,
   };
 
-  if (overlayWanted) {
-    startGameMonitor();
-  } else {
-    stopGameMonitor();
-  }
-
+  startGameMonitor();
   syncOverlayWindow();
 });
 

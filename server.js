@@ -551,6 +551,7 @@ function serializePresenceClient(c, forRoomId) {
     avatarUrl: c.avatarUrl || null,
     statusMode: c.statusMode,
     statusText: c.statusText,
+    playingGame: c.playingGame || '',
     voiceChannelId: inThisRoomsVoice ? c.voiceChannelId : null,
     muted: c.muted,
     serverMuted: Boolean(inThisRoomsVoice ? c.voiceServerMuted : c.serverMuted),
@@ -836,6 +837,7 @@ wss.on('connection', (ws) => {
           avatarUrl: sanitizeAvatarUrl(msg.avatarUrl),
           statusMode: ['online', 'idle', 'dnd'].includes(msg.statusMode) ? msg.statusMode : 'online',
           statusText: String(msg.statusText || '').slice(0, 60),
+          playingGame: String(msg.playingGame || '').trim().slice(0, 60),
           voiceChannelId: null,
           muted: serverMuted,
           serverMuted,
@@ -1023,6 +1025,9 @@ wss.on('connection', (ws) => {
       }
       if (typeof msg.statusText === 'string') {
         currentClient.statusText = msg.statusText.trim().slice(0, 60);
+      }
+      if (typeof msg.playingGame === 'string') {
+        currentClient.playingGame = msg.playingGame.trim().slice(0, 60);
       }
       broadcastRoom(roomId, { type: 'presence', presence: getPresenceSnapshot(st) });
       if (currentClient.voiceRoomId && currentClient.voiceChannelId) {

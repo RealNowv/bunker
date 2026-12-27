@@ -30,6 +30,13 @@ contextBridge.exposeInMainWorld('bunkerDesktop', {
     if (!state || typeof state !== 'object') return;
     ipcRenderer.send('bunker:voice-overlay-state', state);
   },
+  getPlayingGame: () => ipcRenderer.invoke('bunker:get-playing-game'),
+  onPlayingGame: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_event, gameName) => cb(typeof gameName === 'string' ? gameName : '');
+    ipcRenderer.on('bunker:playing-game', listener);
+    return () => ipcRenderer.removeListener('bunker:playing-game', listener);
+  },
   getAutoStart: () => ipcRenderer.invoke('bunker:get-autostart'),
   setAutoStart: (opts) =>
     ipcRenderer.invoke('bunker:set-autostart', {

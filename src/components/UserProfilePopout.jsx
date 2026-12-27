@@ -291,6 +291,16 @@ export default function UserProfilePopout({
             </span>
           </div>
 
+          {t.playingGame && (
+            <div className="profile-playing-card">
+              <div className="profile-playing-icon" aria-hidden="true">🎮</div>
+              <div className="profile-playing-meta">
+                <span className="profile-playing-label">OYNUYOR</span>
+                <strong className="profile-playing-name">{t.playingGame}</strong>
+              </div>
+            </div>
+          )}
+
           {(t.isOwner || t.isAdmin || (t.roomRoles?.length > 0) || t.customRole || t.isMuted) && (
             <div className="profile-badges-row">
               {t.isAdmin && (
