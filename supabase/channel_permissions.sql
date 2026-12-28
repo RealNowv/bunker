@@ -110,6 +110,8 @@ create policy "channels_update_manager" on public.channels
   using (public.has_room_permission(room_id, 'manage_channels'))
   with check (public.has_room_permission(room_id, 'manage_channels'));
 
+grant update on table public.channels to authenticated;
+
 -- 5. Update messages RLS policies to enforce channel view & send permissions
 drop policy if exists "messages_select_member" on public.messages;
 create policy "messages_select_member" on public.messages
