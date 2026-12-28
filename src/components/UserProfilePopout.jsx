@@ -67,6 +67,7 @@ export default function UserProfilePopout({
   onMention,
   onEditOwnProfile,
   onOpenContextMenu,
+  onOpenMusicPanel,
 }) {
   const cardRef = useRef(null);
   const [pos, setPos] = useState({ left: 0, top: 0, ready: false });
@@ -276,6 +277,11 @@ export default function UserProfilePopout({
         <div className="profile-identity-card">
           <div className="profile-identity-top">
             <h2 className="profile-popout-name">{t.name}</h2>
+            {t.isBot && (
+              <span className="discord-bot-badge" style={{ marginInlineStart: 4 }}>
+                ✓ BOT
+              </span>
+            )}
             {t.profileBadge && (
               <span className="profile-flair-pill">
                 <Sparkles size={11} aria-hidden="true" />
@@ -460,7 +466,19 @@ export default function UserProfilePopout({
 
       {/* Footer Actions */}
       <div className="profile-popout-footer">
-        {isSelf ? (
+        {t.isBot ? (
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ width: '100%' }}
+            onClick={() => {
+              onClose();
+              onOpenMusicPanel?.();
+            }}
+          >
+            🎵 Müzik Panelini Aç
+          </button>
+        ) : isSelf ? (
           <button
             type="button"
             className="btn btn-primary"

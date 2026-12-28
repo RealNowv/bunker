@@ -1551,6 +1551,13 @@ export default function App() {
               if (data.text) pushToast(data.text);
               fetchRoomDetails();
               break;
+            case 'bot:message':
+              if (data.message && data.message.channelId === activeTextChannelIdRef.current) {
+                setMessages((prev) =>
+                  prev.some((m) => m.id === data.message.id) ? prev : [...prev.slice(-119), data.message]
+                );
+              }
+              break;
             case 'presence':
               setPresence(data.presence || []);
               if (!activeVoiceRoomIdRef.current || activeVoiceRoomIdRef.current === wsRoomIdRef.current) {
@@ -2163,52 +2170,49 @@ export default function App() {
     if (!u || !activeRoomId || !activeTextChannelId) return;
 
     // Discord-style Bunker DJ music bot commands (!play, !çal, !skip, !pause, !devam, !stop, !loop)
+    // Commands are ALSO posted visibly in the text channel, and Bunker DJ replies right below!
+    let localBotNotice = null;
     if (text.startsWith('!')) {
       const lower = text.toLocaleLowerCase('tr-TR');
       const playMatch = text.match(/^!(?:play|p|çal|cal)\s+(.+)$/i);
       if (playMatch) {
         const arg = playMatch[1].trim();
-        setChatInput('');
         if (!activeVoiceChannelIdRef.current) {
           pushToast('🎵 Şarkı çalmak için önce bir ses kanalına katılmalısın.');
-          return;
-        }
-        const ytIdMatch =
-          arg.match(/^[a-zA-Z0-9_-]{11}$/)?.[0] ||
-          arg.match(/[?&]v=([a-zA-Z0-9_-]{11})/)?.[1] ||
-          arg.match(/youtu\.be\/([a-zA-Z0-9_-]{11})/)?.[1] ||
-          arg.match(/\/(?:shorts|embed|live)\/([a-zA-Z0-9_-]{11})/)?.[1];
-        if (ytIdMatch) {
-          sendWs({ type: 'music:play', videoId: ytIdMatch, title: 'YouTube Şarkısı', playNow: false });
+          localBotNotice = '🎵 Şarkı çalmak için önce bir ses kanalına katılmalısın!';
         } else {
-          sendWs({ type: 'music:search-play', query: arg, playNow: false });
+          const ytIdMatch =
+            arg.match(/^[a-zA-Z0-9_-]{11}$/)?.[0] ||
+            arg.match(/[?&]v=([a-zA-Z0-9_-]{11})/)?.[1] ||
+            arg.match(/youtu\.be\/([a-zA-Z0-9_-]{11})/)?.[1] ||
+            arg.match(/\/(?:shorts|embed|live)\/([a-zA-Z0-9_-]{11})/)?.[1];
+          if (ytIdMatch) {
+            sendWs({
+              type: 'music:play',
+              videoId: ytIdMatch,
+              title: 'YouTube Şarkısı',
+              playNow: false,
+              textChannelId: activeTextChannelId,
+            });
+          } else {
+            sendWs({
+              type: 'music:search-play',
+              query: arg,
+              playNow: false,
+              textChannelId: activeTextChannelId,
+            });
+          }
         }
-        return;
-      }
-      if (/^!(?:skip|s|geç|gec|sonraki)$/.test(lower)) {
-        setChatInput('');
-        sendWs({ type: 'music:skip' });
-        return;
-      }
-      if (/^!(?:pause|dur|durdur)$/.test(lower)) {
-        setChatInput('');
-        sendWs({ type: 'music:toggle', playing: false });
-        return;
-      }
-      if (/^!(?:resume|devam)$/.test(lower)) {
-        setChatInput('');
-        sendWs({ type: 'music:toggle', playing: true });
-        return;
-      }
-      if (/^!(?:stop|kapat|bitir)$/.test(lower)) {
-        setChatInput('');
-        sendWs({ type: 'music:stop' });
-        return;
-      }
-      if (/^!(?:loop|tekrar)$/.test(lower)) {
-        setChatInput('');
-        sendWs({ type: 'music:loop' });
-        return;
+      } else if (/^!(?:skip|s|geç|gec|sonraki)$/.test(lower)) {
+        sendWs({ type: 'music:skip', textChannelId: activeTextChannelId });
+      } else if (/^!(?:pause|dur|durdur)$/.test(lower)) {
+        sendWs({ type: 'music:toggle', playing: false, textChannelId: activeTextChannelId });
+      } else if (/^!(?:resume|devam)$/.test(lower)) {
+        sendWs({ type: 'music:toggle', playing: true, textChannelId: activeTextChannelId });
+      } else if (/^!(?:stop|kapat|bitir)$/.test(lower)) {
+        sendWs({ type: 'music:stop', textChannelId: activeTextChannelId });
+      } else if (/^!(?:loop|tekrar)$/.test(lower)) {
+        sendWs({ type: 'music:loop', textChannelId: activeTextChannelId });
       }
     }
 
@@ -2242,7 +2246,23 @@ export default function App() {
       }),
       isPending: true,
     };
-    setMessages((prev) => [...prev.slice(-119), optimisticMsg]);
+    setMessages((prev) => {
+      const next = [...prev.slice(-119), optimisticMsg];
+      if (localBotNotice) {
+        next.push({
+          id: `bot-local-${Date.now()}`,
+          roomId: activeRoomId,
+          channelId: activeTextChannelId,
+          authorId: 'bunker-dj-bot',
+          authorName: 'Bunker DJ',
+          authorColor: '#c084fc',
+          isBot: true,
+          text: localBotNotice,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      return next;
+    });
     scrollChatToBottom(true);
 
     const { data, error } = await supabase.from('messages').insert(payload).select().single();
@@ -3021,12 +3041,13 @@ export default function App() {
         voiceChannelId: live?.voiceChannelId || null,
         voiceClientId: inSameVoice ? live.clientId : null,
         bio: isSelf ? profile.bio : rm?.bio ?? dm?.bio ?? rawTarget.bio ?? '',
-        bannerColor: isSelf ? profile.bannerColor : rm?.banner_color || dm?.banner_color || '#f59e0b',
+        bannerColor: isSelf ? profile.bannerColor : rm?.banner_color || dm?.banner_color || rawTarget.bannerColor || '#f59e0b',
         bannerUrl: isSelf ? profile.bannerUrl : rm?.banner_url || dm?.banner_url || null,
-        accentColor: isSelf ? profile.accentColor : rm?.accent_color || dm?.accent_color || '#f59e0b',
+        accentColor: isSelf ? profile.accentColor : rm?.accent_color || dm?.accent_color || rawTarget.accentColor || '#f59e0b',
         favoriteGames: isSelf ? profile.favoriteGames : rm?.favorite_games ?? dm?.favorite_games ?? '',
-        profileBadge: isSelf ? profile.profileBadge : rm?.profile_badge ?? dm?.profile_badge ?? '',
+        profileBadge: isSelf ? profile.profileBadge : rm?.profile_badge ?? dm?.profile_badge ?? rawTarget.profileBadge ?? '',
         socialLink: isSelf ? profile.socialLink : rm?.social_link ?? dm?.social_link ?? '',
+        isBot: Boolean(rawTarget.isBot),
         createdAt: isSelf ? profile.createdAt : rm?.created_at || dm?.created_at || null,
         badges: isSelf
           ? profile.badges
@@ -3053,7 +3074,7 @@ export default function App() {
       setContextMenu(null);
       setProfilePopout({ x, y, preferSide, anchorLeft, anchorRight, target: initialTarget });
 
-      if (!isSelf) {
+      if (!isSelf && !rawTarget.isBot) {
         supabase
           .rpc('get_user_profile', { p_user_id: uid })
           .then(({ data, error }) => {
@@ -4412,12 +4433,31 @@ export default function App() {
                     m.authorId === user.id
                       ? profile.avatarUrl || liveAuthor?.avatarUrl || memberAuthor?.avatar_url || m.authorAvatarUrl
                       : liveAuthor?.avatarUrl || memberAuthor?.avatar_url || m.authorAvatarUrl;
-                  const authorMenuTarget = {
-                    uid: m.authorId,
-                    name: m.authorName,
-                    color: m.authorColor,
-                    avatarUrl: resolvedAvatarUrl,
-                  };
+                  const isBotMsg = Boolean(m.isBot || m.authorId === 'bunker-dj-bot');
+                  const authorMenuTarget = isBotMsg
+                    ? {
+                        uid: 'bunker-dj-bot',
+                        isBot: true,
+                        name: 'Bunker DJ',
+                        username: 'bunkerdj',
+                        color: '#5865f2',
+                        bannerColor: '#5865f2',
+                        accentColor: '#a855f7',
+                        statusMode: 'online',
+                        statusText: voiceMusic?.track
+                          ? `${voiceMusic.playing ? '🎵 Çalıyor:' : '⏸ Duraklatıldı:'} ${voiceMusic.track.title}`
+                          : '🎵 !play <şarkı> ile müzik aç',
+                        playingGame: voiceMusic?.track?.title || '',
+                        profileBadge: 'Müzik Botu',
+                        bio: 'Bunker resmi müzik botu 🎵\n\nMetin kanallarında kullanabileceğin komutlar:\n• !play <şarkı adı veya YouTube linki>\n• !skip · !pause · !devam · !loop · !stop',
+                        isOnline: true,
+                      }
+                    : {
+                        uid: m.authorId,
+                        name: m.authorName,
+                        color: m.authorColor,
+                        avatarUrl: resolvedAvatarUrl,
+                      };
 
                   return (
                     <article
@@ -4430,17 +4470,25 @@ export default function App() {
                         <time className="message-compact-time">{formatTime(m.createdAt)}</time>
                       ) : (
                         <div
-                          onContextMenu={(e) => openUserContextMenu(e, authorMenuTarget)}
+                          onContextMenu={(e) => {
+                            if (!isBotMsg) openUserContextMenu(e, authorMenuTarget);
+                          }}
                           onClick={(e) => openUserProfilePopout(e, authorMenuTarget, 'right')}
                           style={{ cursor: 'pointer', flexShrink: 0 }}
-                          title="Biyografi için sol tıkla · Seçenekler için sağ tıkla"
+                          title={isBotMsg ? 'Bunker DJ profilini aç' : 'Biyografi için sol tıkla · Seçenekler için sağ tıkla'}
                         >
-                          <Avatar
-                            name={m.authorName}
-                            color={m.authorColor || '#5865f2'}
-                            url={resolvedAvatarUrl}
-                            size={34}
-                          />
+                          {isBotMsg ? (
+                            <div className={`bot-avatar ${voiceMusic?.playing ? 'speaking' : ''}`} style={{ width: 34, height: 34 }} aria-hidden="true">
+                              <Music2 size={17} />
+                            </div>
+                          ) : (
+                            <Avatar
+                              name={m.authorName}
+                              color={m.authorColor || '#5865f2'}
+                              url={resolvedAvatarUrl}
+                              size={34}
+                            />
+                          )}
                         </div>
                       )}
 
@@ -4458,14 +4506,21 @@ export default function App() {
                             <button
                               type="button"
                               className="message-author-btn"
-                              style={{ color: authorNameColor }}
+                              style={{ color: isBotMsg ? '#c084fc' : authorNameColor }}
                               onClick={(e) => openUserProfilePopout(e, authorMenuTarget, 'right')}
-                              onContextMenu={(e) => openUserContextMenu(e, authorMenuTarget)}
-                              title="Biyografi için sol tıkla · Seçenekler için sağ tıkla"
+                              onContextMenu={(e) => {
+                                if (!isBotMsg) openUserContextMenu(e, authorMenuTarget);
+                              }}
+                              title={isBotMsg ? 'Bunker DJ profilini aç' : 'Biyografi için sol tıkla · Seçenekler için sağ tıkla'}
                             >
                               {m.authorName}
                             </button>
-                            {(memberAuthor?.is_admin || liveAuthor?.isAdmin || (m.authorId === user.id && profile.isAdmin)) && (
+                            {isBotMsg && (
+                              <span className="discord-bot-badge">
+                                <Check size={9} strokeWidth={3} aria-hidden="true" /> BOT
+                              </span>
+                            )}
+                            {!isBotMsg && (memberAuthor?.is_admin || liveAuthor?.isAdmin || (m.authorId === user.id && profile.isAdmin)) && (
                               <AdminBadgeIcon size={14} />
                             )}
                             {(memberAuthor?.role === 'owner' || activeRoom?.ownerId === m.authorId) && (
@@ -4749,61 +4804,6 @@ export default function App() {
             </div>
 
             <aside className="members-panel scroller" aria-label="Oda üyeleri">
-              <div className="member-role-group-heading">
-                <span className="role-chip-dot" style={{ backgroundColor: '#5865f2' }} />
-                <span>BOTLAR — 1</span>
-              </div>
-              <div
-                className="member-row bot-member-row"
-                role="button"
-                tabIndex={0}
-                onClick={() => {
-                  if (activeVoiceChannelId) {
-                    setMusicDrawerOpenSignal((n) => n + 1);
-                  } else {
-                    pushToast("🎵 Bunker DJ'i açmak için önce bir ses kanalına bağlan!");
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    if (activeVoiceChannelId) {
-                      setMusicDrawerOpenSignal((n) => n + 1);
-                    } else {
-                      pushToast("🎵 Bunker DJ'i açmak için önce bir ses kanalına bağlan!");
-                    }
-                  }
-                }}
-                title={
-                  activeVoiceChannelId
-                    ? 'Bunker DJ müzik panelini aç · Sohbette !play, !skip, !pause, !stop yazabilirsin'
-                    : "Bunker DJ · Ses kanalına girip tıkla veya !play yaz"
-                }
-              >
-                <div className="avatar-wrap">
-                  <div className={`bot-avatar ${voiceMusic?.playing ? 'speaking' : ''}`} aria-hidden="true">
-                    <Music2 size={16} />
-                  </div>
-                  <span className="status-dot online" />
-                </div>
-                <div className="user-meta">
-                  <span className="user-name">
-                    <span className="truncate" style={{ color: '#c084fc' }}>Bunker DJ</span>
-                    <span className="discord-bot-badge">
-                      <Check size={9} strokeWidth={3} aria-hidden="true" /> BOT
-                    </span>
-                  </span>
-                  <span
-                    className="user-sub"
-                    style={voiceMusic?.track ? { color: voiceMusic.playing ? 'var(--accent-green)' : 'var(--text-secondary)' } : undefined}
-                  >
-                    {voiceMusic?.track
-                      ? `${voiceMusic.playing ? '🎵 Dinliyor:' : '⏸ Duraklatıldı:'} ${voiceMusic.track.title}`
-                      : '🎵 !play <şarkı> ile müzik aç'}
-                  </span>
-                </div>
-              </div>
-
               {(() => {
                 const flatMembers =
                   roomMembers.length > 0
@@ -4979,6 +4979,73 @@ export default function App() {
                   </React.Fragment>
                 ));
               })()}
+
+              <div className="member-role-group-heading">
+                <span className="role-chip-dot" style={{ backgroundColor: '#5865f2' }} />
+                <span>BOTLAR — 1</span>
+              </div>
+              <div
+                className="member-row bot-member-row"
+                role="button"
+                tabIndex={0}
+                onClick={(e) =>
+                  openUserProfilePopout(
+                    e,
+                    {
+                      uid: 'bunker-dj-bot',
+                      isBot: true,
+                      name: 'Bunker DJ',
+                      username: 'bunkerdj',
+                      color: '#5865f2',
+                      bannerColor: '#5865f2',
+                      accentColor: '#a855f7',
+                      statusMode: 'online',
+                      statusText: voiceMusic?.track
+                        ? `${voiceMusic.playing ? '🎵 Çalıyor:' : '⏸ Duraklatıldı:'} ${voiceMusic.track.title}`
+                        : '🎵 !play <şarkı> ile müzik aç',
+                      playingGame: voiceMusic?.track?.title || '',
+                      profileBadge: 'Müzik Botu',
+                      bio: 'Bunker resmi müzik botu 🎵\n\nMetin kanallarında kullanabileceğin komutlar:\n• !play <şarkı adı veya YouTube linki>\n• !skip · !pause · !devam · !loop · !stop',
+                      isOnline: true,
+                    },
+                    'left'
+                  )
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    if (activeVoiceChannelId) {
+                      setMusicDrawerOpenSignal((n) => n + 1);
+                    } else {
+                      pushToast("🎵 Bunker DJ'i açmak için önce bir ses kanalına bağlan!");
+                    }
+                  }
+                }}
+                title="Bunker DJ profilini aç · Sohbette !play, !skip, !pause, !stop yazabilirsin"
+              >
+                <div className="avatar-wrap">
+                  <div className={`bot-avatar ${voiceMusic?.playing ? 'speaking' : ''}`} aria-hidden="true">
+                    <Music2 size={16} />
+                  </div>
+                  <span className="status-dot online" />
+                </div>
+                <div className="user-meta">
+                  <span className="user-name">
+                    <span className="truncate" style={{ color: '#c084fc' }}>Bunker DJ</span>
+                    <span className="discord-bot-badge">
+                      <Check size={9} strokeWidth={3} aria-hidden="true" /> BOT
+                    </span>
+                  </span>
+                  <span
+                    className="user-sub"
+                    style={voiceMusic?.track ? { color: voiceMusic.playing ? 'var(--accent-green)' : 'var(--text-secondary)' } : undefined}
+                  >
+                    {voiceMusic?.track
+                      ? `${voiceMusic.playing ? '🎵 Dinliyor:' : '⏸ Duraklatıldı:'} ${voiceMusic.track.title}`
+                      : '🎵 !play <şarkı> ile müzik aç'}
+                  </span>
+                </div>
+              </div>
             </aside>
           </div>
         )}
@@ -5002,6 +5069,13 @@ export default function App() {
           setProfileModalOpen(true);
         }}
         onOpenContextMenu={(e, target) => openUserContextMenu(e, target)}
+        onOpenMusicPanel={() => {
+          if (activeVoiceChannelId) {
+            setMusicDrawerOpenSignal((n) => n + 1);
+          } else {
+            pushToast("🎵 Bunker DJ'i açmak için önce bir ses kanalına bağlan!");
+          }
+        }}
       />
 
       {/* Discord-style Right-Click User Context Menu */}

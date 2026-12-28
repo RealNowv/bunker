@@ -1881,17 +1881,43 @@ wss.on('connection', (ws) => {
         broadcastVoiceMusic(vRoomId, chId);
       };
 
+      const sendBotReply = (replyText) => {
+        const tcId = typeof msg.textChannelId === 'string' ? msg.textChannelId.trim() : '';
+        if (!tcId || !replyText) return;
+        broadcastRoom(roomId, {
+          type: 'bot:message',
+          message: {
+            id: `bot-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            roomId,
+            channelId: tcId,
+            authorId: 'bunker-dj-bot',
+            authorName: 'Bunker DJ',
+            authorColor: '#c084fc',
+            isBot: true,
+            text: replyText,
+            createdAt: new Date().toISOString(),
+          },
+        });
+      };
+
       if (msg.type === 'music:play') {
         const videoId = typeof msg.videoId === 'string' ? msg.videoId.trim() : '';
         if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return;
+        const wasPlaying = Boolean(m.track);
+        const titleLabel = String(msg.title || 'YouTube Şarkısı').slice(0, 120);
         enqueueOrPlay(
           {
             videoId,
-            title: msg.title,
+            title: titleLabel,
             channel: msg.channel,
             duration: msg.duration,
           },
           Boolean(msg.playNow)
+        );
+        sendBotReply(
+          !wasPlaying || msg.playNow
+            ? `🎵 **Şimdi çalıyor:** ${titleLabel}`
+            : `➕ **Sıraya eklendi:** ${titleLabel}`
         );
         return;
       }
@@ -1902,9 +1928,11 @@ wss.on('connection', (ws) => {
         const items = await searchYouTubeVideos(query, 1);
         if (!items || items.length === 0) {
           sendJson(ws, { type: 'room:notice', text: `🎵 "${query}" için şarkı bulunamadı.` });
+          sendBotReply(`❌ **"${query}"** için YouTube'da şarkı bulunamadı.`);
           return;
         }
         const first = items[0];
+        const wasPlaying = Boolean(m.track);
         enqueueOrPlay(
           {
             videoId: first.id,
@@ -1918,11 +1946,19 @@ wss.on('connection', (ws) => {
           type: 'room:notice',
           text: `🎵 ${currentClient.displayName}: ${first.title}`,
         });
+        sendBotReply(
+          !wasPlaying || msg.playNow
+            ? `🎵 **Şimdi çalıyor:** ${first.title}`
+            : `➕ **Sıraya eklendi:** ${first.title}`
+        );
         return;
       }
 
       if (msg.type === 'music:toggle') {
-        if (!m.track) return;
+        if (!m.track) {
+          sendBotReply('ℹ️ Şu an çalan bir şarkı yok.');
+          return;
+        }
         const cur = getVoiceMusicCurrentTime(m);
         const nextPlaying = typeof msg.playing === 'boolean' ? msg.playing : !m.playing;
         m.currentTime = cur;
@@ -1930,6 +1966,7 @@ wss.on('connection', (ws) => {
         m.updatedAt = Date.now();
         m.updatedBy = currentClient.displayName;
         broadcastVoiceMusic(vRoomId, chId);
+        sendBotReply(nextPlaying ? `▶️ **Devam ediyor:** ${m.track.title}` : `⏸️ **Duraklatıldı:** ${m.track.title}`);
         return;
       }
 
@@ -1947,6 +1984,7 @@ wss.on('connection', (ws) => {
       if (msg.type === 'music:loop') {
         m.loop = !m.loop;
         broadcastVoiceMusic(vRoomId, chId);
+        sendBotReply(m.loop ? '🔁 Şarkı döngüsü **açıldı**.' : '🔁 Şarkı döngüsü **kapatıldı**.');
         return;
       }
 
@@ -1968,12 +2006,14 @@ wss.on('connection', (ws) => {
           m.currentTime = 0;
           m.updatedAt = Date.now();
           m.updatedBy = msg.endedVideoId ? `${next.addedBy} (Sıradan)` : currentClient.displayName;
+          sendBotReply(`⏭️ **Sıradaki şarkıya geçildi:** ${next.title}`);
         } else {
           m.track = null;
           m.playing = false;
           m.currentTime = 0;
           m.updatedAt = Date.now();
           m.updatedBy = currentClient.displayName;
+          sendBotReply('⏭️ Sıra bitti, müzik durduruldu.');
         }
         broadcastVoiceMusic(vRoomId, chId);
         return;
@@ -2008,6 +2048,7 @@ wss.on('connection', (ws) => {
         m.updatedAt = Date.now();
         m.updatedBy = currentClient.displayName;
         broadcastVoiceMusic(vRoomId, chId);
+        sendBotReply('⏹️ Müzik durduruldu ve sıra temizlendi.');
         return;
       }
       return;
