@@ -129,6 +129,76 @@ app.get('/api/version', (_req, res) => {
   res.json(APP_VERSION_INFO);
 });
 
+const DEFAULT_STUN_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun3.l.google.com:19302' },
+  { urls: 'stun:stun4.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
+
+// Dynamic ICE/TURN server config (supports Cloudflare Realtime TURN, Metered Open Relay, or static TURN env vars)
+app.get('/api/ice-servers', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  const iceServers = [...DEFAULT_STUN_SERVERS];
+
+  try {
+    // 1. Cloudflare Realtime TURN (1,000 GB/mo free tier)
+    if (process.env.CLOUDFLARE_TURN_KEY_ID && process.env.CLOUDFLARE_TURN_API_TOKEN) {
+      const cfRes = await fetch(
+        `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(process.env.CLOUDFLARE_TURN_KEY_ID)}/credentials/generate-ice-servers`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${process.env.CLOUDFLARE_TURN_API_TOKEN}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ ttl: 86400 }),
+          signal: AbortSignal.timeout(4000),
+        }
+      );
+      if (cfRes.ok) {
+        const cfJson = await cfRes.json();
+        if (Array.isArray(cfJson?.iceServers)) {
+          iceServers.push(...cfJson.iceServers);
+        } else if (cfJson?.iceServers) {
+          iceServers.push(cfJson.iceServers);
+        }
+      }
+    }
+
+    // 2. Metered Open Relay TURN (20 GB/mo free tier)
+    if (process.env.METERED_APP_NAME && process.env.METERED_API_KEY) {
+      const mRes = await fetch(
+        `https://${encodeURIComponent(process.env.METERED_APP_NAME)}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(process.env.METERED_API_KEY)}`,
+        { signal: AbortSignal.timeout(4000) }
+      );
+      if (mRes.ok) {
+        const mList = await mRes.json();
+        if (Array.isArray(mList)) {
+          iceServers.push(...mList);
+        }
+      }
+    }
+
+    // 3. Static custom TURN env vars
+    if (process.env.TURN_URLS) {
+      const urls = process.env.TURN_URLS.split(',').map((u) => u.trim()).filter(Boolean);
+      if (urls.length > 0) {
+        const entry = { urls };
+        if (process.env.TURN_USERNAME) entry.username = process.env.TURN_USERNAME;
+        if (process.env.TURN_CREDENTIAL) entry.credential = process.env.TURN_CREDENTIAL;
+        iceServers.push(entry);
+      }
+    }
+  } catch (err) {
+    console.warn('ICE server fetch warning:', err?.message || err);
+  }
+
+  res.json({ iceServers });
+});
+
 // Serve live voice overlay HUD HTML so overlay visual tweaks never require a new .exe
 app.get('/desktop-overlay.html', (_req, res) => {
   const overlayPath = path.join(__dirname, 'desktop', 'overlay.html');
@@ -1534,6 +1604,48 @@ wss.on('connection', (ws) => {
           type: 'rtc:signal',
           fromId: clientId,
           signal: msg.signal,
+        });
+      }
+      return;
+    }
+
+    // 4b. Automatic WebSocket Voice Relay fallback (only used between peers blocked by Symmetric NAT / CGNAT)
+    if (msg.type === 'voice:relay-state') {
+      const targetId = typeof msg.targetId === 'string' ? msg.targetId : '';
+      const voiceSt = currentClient.voiceRoomId ? roomStates.get(currentClient.voiceRoomId) : null;
+      const target = voiceSt ? voiceSt.voiceClients.get(targetId) : null;
+      if (
+        target &&
+        target.voiceChannelId &&
+        target.voiceRoomId === currentClient.voiceRoomId &&
+        target.voiceChannelId === currentClient.voiceChannelId
+      ) {
+        sendJson(target.ws, {
+          type: 'voice:relay-state',
+          fromId: clientId,
+          active: Boolean(msg.active),
+        });
+      }
+      return;
+    }
+
+    if (msg.type === 'voice:relay-audio') {
+      const targetId = typeof msg.targetId === 'string' ? msg.targetId : '';
+      const data = typeof msg.data === 'string' ? msg.data : '';
+      if (!targetId || !data || data.length > 8192) return;
+      const voiceSt = currentClient.voiceRoomId ? roomStates.get(currentClient.voiceRoomId) : null;
+      const target = voiceSt ? voiceSt.voiceClients.get(targetId) : null;
+      if (
+        target &&
+        target.voiceChannelId &&
+        target.voiceRoomId === currentClient.voiceRoomId &&
+        target.voiceChannelId === currentClient.voiceChannelId
+      ) {
+        sendJson(target.ws, {
+          type: 'voice:relay-audio',
+          fromId: clientId,
+          data,
+          sr: Number(msg.sr) || 16000,
         });
       }
       return;

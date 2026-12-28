@@ -1121,6 +1121,16 @@ export default function App() {
           wsRef.current.send(JSON.stringify({ type: 'rtc:signal', targetId, signal }));
         }
       },
+      sendRelayState: (targetId, active) => {
+        if (wsRef.current?.readyState === 1) {
+          wsRef.current.send(JSON.stringify({ type: 'voice:relay-state', targetId, active }));
+        }
+      },
+      sendRelayAudio: (targetId, data, sr) => {
+        if (wsRef.current?.readyState === 1) {
+          wsRef.current.send(JSON.stringify({ type: 'voice:relay-audio', targetId, data, sr }));
+        }
+      },
       onSpeakingChange: (map) => setSpeakingMap(map),
       onRemoteScreensChange: (map) => setRemoteScreens(map),
       onRemoteCamerasChange: (map) => setRemoteCameras(map),
@@ -1151,6 +1161,7 @@ export default function App() {
       onStatusMessage: (msg) => pushToast(msg),
     });
     mesh.applyVoiceSettings(voiceSettings);
+    mesh.loadIceServers();
     meshRef.current = mesh;
     return () => mesh.leave();
   }, [pushToast]);
@@ -1655,6 +1666,12 @@ export default function App() {
               break;
             case 'rtc:signal':
               await meshRef.current?.handleSignal(data.fromId, data.signal);
+              break;
+            case 'voice:relay-state':
+              meshRef.current?.handleRelayState(data.fromId, data.active);
+              break;
+            case 'voice:relay-audio':
+              meshRef.current?.handleRelayAudio(data.fromId, data.data, data.sr);
               break;
             case 'soundboard:played': {
               if (!SOUNDBOARD_ENABLED) break;

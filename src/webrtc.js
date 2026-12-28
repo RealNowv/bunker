@@ -198,9 +198,54 @@ export function rmsToDb(rms) {
   return Math.max(-100, Math.min(0, 20 * Math.log10(rms)));
 }
 
+// Fast G.711 mu-law codec (8-bit @ 16kHz = ~16KB/s) for automatic WS voice relay fallback when P2P ICE is blocked by CGNAT
+const MULAW_BIAS = 0x84;
+const MULAW_MAX = 32635;
+const MULAW_DECODE_TABLE = new Float32Array(256);
+for (let i = 0; i < 256; i++) {
+  const mu = (~i) & 0xff;
+  const sign = mu & 0x80;
+  const exponent = (mu >> 4) & 0x07;
+  const mantissa = mu & 0x0f;
+  let sample = ((mantissa << 3) + MULAW_BIAS) << exponent;
+  sample -= MULAW_BIAS;
+  MULAW_DECODE_TABLE[i] = (sign ? -sample : sample) / 32768;
+}
+
+function encodeMuLawSample(floatSample) {
+  let s = Math.max(-1, Math.min(1, floatSample)) * 32767;
+  const sign = s < 0 ? 0x80 : 0;
+  if (s < 0) s = -s;
+  if (s > MULAW_MAX) s = MULAW_MAX;
+  s += MULAW_BIAS;
+  let exponent = 7;
+  for (let expMask = 0x4000; exponent > 0 && (s & expMask) === 0; exponent--, expMask >>= 1) {}
+  const mantissa = (s >> (exponent + 3)) & 0x0f;
+  return (~(sign | (exponent << 4) | mantissa)) & 0xff;
+}
+
+function bytesToBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
 export class VoiceMeshManager {
   constructor({
     sendSignal,
+    sendRelayState,
+    sendRelayAudio,
     onSpeakingChange,
     onRemoteScreensChange,
     onRemoteCamerasChange,
@@ -209,12 +254,17 @@ export class VoiceMeshManager {
     onStatusMessage,
   }) {
     this.sendSignal = sendSignal;
+    this.sendRelayState = sendRelayState;
+    this.sendRelayAudio = sendRelayAudio;
     this.onSpeakingChange = onSpeakingChange;
     this.onRemoteScreensChange = onRemoteScreensChange;
     this.onRemoteCamerasChange = onRemoteCamerasChange;
     this.onLocalScreenChange = onLocalScreenChange;
     this.onLocalCameraChange = onLocalCameraChange;
     this.onStatusMessage = onStatusMessage;
+
+    this.rtcConfig = { ...RTC_CONFIG };
+    this.iceServersLoaded = false;
 
     this.myClientId = null;
     this.rawMicStream = null;
@@ -240,6 +290,8 @@ export class VoiceMeshManager {
     this.gateGainNode = null;
     this.processedDestNode = null;
     this.localAnalyser = null;
+    this.relayProcessorNode = null;
+    this.relaySilentGain = null;
     this.gateOpen = true;
     this.gateHoldUntil = 0;
     this.noiseFloorDb = -62;
@@ -249,7 +301,7 @@ export class VoiceMeshManager {
     this.masterOutputDest = null;
     this.masterOutputEl = null;
 
-    // peerId -> { pc, polite, makingOffer, ignoreOffer, signalQueue, pendingCandidates, iceRecoveryTimer, connectWatchdog, audioSender, screenSenders, cameraSenders, audioTracks: Map<trackId, {stream, audioEl, sourceNode, gainNode, analyser}>, videoStreams: Map<streamId, MediaStream> }
+    // peerId -> { pc, polite, makingOffer, ignoreOffer, signalQueue, pendingCandidates, iceRecoveryTimer, connectWatchdog, audioSender, screenSenders, cameraSenders, audioTracks, videoStreams, wsRelayActive, relayGainNode, relayNextPlayTime, relaySpeakingUntil }
     this.peers = new Map();
     this.peerUids = new Map(); // peerId -> uid (used to clean stale peer connections on rapid reconnect)
     this.peerVolumes = new Map(); // peerId -> 0..2
@@ -265,6 +317,22 @@ export class VoiceMeshManager {
     if (typeof window !== 'undefined') {
       window.addEventListener('pointerdown', this._onUserGestureUnlock, { passive: true });
       window.addEventListener('keydown', this._onUserGestureUnlock, { passive: true });
+    }
+  }
+
+  async loadIceServers() {
+    if (this.iceServersLoaded) return;
+    try {
+      const res = await fetch('/api/ice-servers', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.iceServers) && data.iceServers.length > 0) {
+          this.rtcConfig = { ...RTC_CONFIG, iceServers: data.iceServers };
+          this.iceServersLoaded = true;
+        }
+      }
+    } catch {
+      // Keep default STUN servers; WS audio relay will seamlessly cover CGNAT peers
     }
   }
 
@@ -327,6 +395,11 @@ export class VoiceMeshManager {
     for (const [peerId, entry] of this.peers.entries()) {
       for (const tObj of entry.audioTracks?.values() || []) {
         this.syncRemoteTrackOutput(peerId, tObj);
+      }
+      if (entry.relayGainNode && this.audioCtx) {
+        const peerVol = this.peerVolumes.get(peerId) ?? 1;
+        const effectiveGain = this.deafened ? 0 : Math.max(0, Math.min(4, peerVol * this.getEffectiveOutputGain()));
+        entry.relayGainNode.gain.setTargetAtTime(effectiveGain, this.audioCtx.currentTime, 0.015);
       }
     }
   }
@@ -624,6 +697,8 @@ export class VoiceMeshManager {
       this.gateHoldUntil = 0;
       this.noiseFloorDb = -62;
 
+      this.syncRelayCapture();
+
       return dest.stream;
     } catch {
       return rawStream;
@@ -631,6 +706,7 @@ export class VoiceMeshManager {
   }
 
   teardownInputDspChain() {
+    this.stopRelayCapture();
     try {
       this.inputSourceNode?.disconnect();
       this.highPassNode?.disconnect();
@@ -968,7 +1044,7 @@ export class VoiceMeshManager {
           if (heardNow) {
             entry.speakingHoldUntil = nowMs + 220;
           }
-          const active = heardNow || nowMs < (entry.speakingHoldUntil || 0);
+          const active = heardNow || nowMs < (entry.speakingHoldUntil || 0) || nowMs < (entry.relaySpeakingUntil || 0);
           if (Boolean(this.speaking.get(peerId)) !== Boolean(active)) {
             this.speaking.set(peerId, Boolean(active));
             changed = true;
@@ -993,7 +1069,7 @@ export class VoiceMeshManager {
       return existing;
     }
 
-    const pc = new RTCPeerConnection(RTC_CONFIG);
+    const pc = new RTCPeerConnection(this.rtcConfig);
     const polite = String(this.myClientId) < String(peerId);
     const entry = {
       pc,
@@ -1010,6 +1086,10 @@ export class VoiceMeshManager {
       cameraSenders: [],
       audioTracks: new Map(), // trackId -> { stream, audioEl, sourceNode, gainNode, analyser }
       videoStreams: new Map(), // streamId -> MediaStream (video-only so audio isn't played twice)
+      wsRelayActive: false,
+      relayGainNode: null,
+      relayNextPlayTime: 0,
+      relaySpeakingUntil: 0,
     };
     this.peers.set(peerId, entry);
 
@@ -1086,6 +1166,9 @@ export class VoiceMeshManager {
         clearTimeout(entry.connectWatchdog);
         entry.connectWatchdog = null;
       }
+      if (entry.wsRelayActive) {
+        this.setRelayForPeer(peerId, false, true);
+      }
     };
 
     const scheduleIceRecovery = (immediate = false) => {
@@ -1095,6 +1178,8 @@ export class VoiceMeshManager {
       }
       const doRestart = () => {
         if (this.peers.get(peerId) !== entry || pc.signalingState === 'closed') return;
+        // Activate WS audio relay immediately so symmetric NAT / CGNAT peers hear each other right away
+        this.setRelayForPeer(peerId, true, true);
         try {
           pc.restartIce?.();
         } catch {}
@@ -1117,7 +1202,7 @@ export class VoiceMeshManager {
       }, 2800);
     };
 
-    // Watchdog: if initial connection stalls > 7s without connecting, trigger ICE restart
+    // Watchdog: if initial P2P connection stalls > 5s (e.g. both peers behind CGNAT/Symmetric NAT), enable WS relay + ICE restart
     entry.connectWatchdog = setTimeout(() => {
       entry.connectWatchdog = null;
       if (
@@ -1128,7 +1213,7 @@ export class VoiceMeshManager {
       ) {
         scheduleIceRecovery(true);
       }
-    }, 7000);
+    }, 5000);
 
     pc.oniceconnectionstatechange = () => {
       if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
@@ -1322,6 +1407,164 @@ export class VoiceMeshManager {
     return entry.signalQueue;
   }
 
+  setRelayForPeer(peerId, active, notifyRemote = false) {
+    const entry = this.peers.get(peerId);
+    if (!entry) return;
+    const next = Boolean(active);
+    if (entry.wsRelayActive === next) return;
+    entry.wsRelayActive = next;
+    if (notifyRemote) {
+      this.sendRelayState?.(peerId, next);
+    }
+    this.syncRelayCapture();
+  }
+
+  handleRelayState(fromId, active) {
+    const entry = this.peers.get(fromId);
+    if (!entry) return;
+    // Ignore disable if our own ICE is still not connected
+    if (!active && entry.pc && entry.pc.iceConnectionState !== 'connected' && entry.pc.iceConnectionState !== 'completed') {
+      return;
+    }
+    this.setRelayForPeer(fromId, Boolean(active), false);
+  }
+
+  syncRelayCapture() {
+    let anyRelay = false;
+    for (const entry of this.peers.values()) {
+      if (entry.wsRelayActive) {
+        anyRelay = true;
+        break;
+      }
+    }
+    if (!anyRelay) {
+      this.stopRelayCapture();
+      return;
+    }
+    if (this.relayProcessorNode) return;
+    const ctx = this.audioCtx;
+    const sourceNode = this.gateGainNode || this.inputSourceNode;
+    if (!ctx || !sourceNode) return;
+
+    try {
+      const processor = ctx.createScriptProcessor(2048, 1, 1);
+      const silent = ctx.createGain();
+      silent.gain.value = 0;
+
+      const targetRate = 16000;
+      processor.onaudioprocess = (ev) => {
+        if (this.muted || this.deafened) return;
+        const relayTargets = [];
+        for (const [pid, entry] of this.peers.entries()) {
+          if (entry.wsRelayActive) relayTargets.push(pid);
+        }
+        if (relayTargets.length === 0) return;
+
+        const input = ev.inputBuffer.getChannelData(0);
+        // DTX silence skip so we never waste bandwidth when quiet
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i += 4) {
+          sumSq += input[i] * input[i];
+        }
+        const rms = Math.sqrt(sumSq / (input.length / 4));
+        if (rms < 0.0012) return;
+
+        const inRate = ctx.sampleRate || 48000;
+        const ratio = inRate / targetRate;
+        const outLen = Math.max(1, Math.floor(input.length / ratio));
+        const encoded = new Uint8Array(outLen);
+        for (let i = 0; i < outLen; i++) {
+          const idx = Math.min(input.length - 1, Math.floor(i * ratio));
+          encoded[i] = encodeMuLawSample(input[idx]);
+        }
+        const b64 = bytesToBase64(encoded);
+        for (const pid of relayTargets) {
+          this.sendRelayAudio?.(pid, b64, targetRate);
+        }
+      };
+
+      sourceNode.connect(processor);
+      processor.connect(silent);
+      silent.connect(ctx.destination);
+
+      this.relayProcessorNode = processor;
+      this.relaySilentGain = silent;
+    } catch {
+      // Ignore if ScriptProcessor unavailable
+    }
+  }
+
+  stopRelayCapture() {
+    try {
+      if (this.relayProcessorNode) {
+        this.relayProcessorNode.onaudioprocess = null;
+        this.relayProcessorNode.disconnect();
+      }
+      this.relaySilentGain?.disconnect();
+    } catch {}
+    this.relayProcessorNode = null;
+    this.relaySilentGain = null;
+  }
+
+  handleRelayAudio(fromId, base64Data, sampleRate = 16000) {
+    if (this.deafened || !base64Data) return;
+    const entry = this.peers.get(fromId);
+    if (!entry) return;
+    // If peer is already receiving live P2P WebRTC audio and ICE is connected, skip relay duplicate
+    if (
+      !entry.wsRelayActive &&
+      entry.pc &&
+      (entry.pc.iceConnectionState === 'connected' || entry.pc.iceConnectionState === 'completed')
+    ) {
+      return;
+    }
+    if (!entry.wsRelayActive) {
+      this.setRelayForPeer(fromId, true, false);
+    }
+
+    const ctx = this.ensureAudioContext();
+    if (!ctx) return;
+
+    try {
+      const bytes = base64ToBytes(base64Data);
+      if (bytes.length === 0) return;
+      const sr = Math.max(8000, Math.min(48000, Number(sampleRate) || 16000));
+      const audioBuf = ctx.createBuffer(1, bytes.length, sr);
+      const ch = audioBuf.getChannelData(0);
+      let sumSq = 0;
+      for (let i = 0; i < bytes.length; i++) {
+        const s = MULAW_DECODE_TABLE[bytes[i]];
+        ch[i] = s;
+        sumSq += s * s;
+      }
+      const rms = Math.sqrt(sumSq / bytes.length);
+      if (rmsToDb(rms) > -46) {
+        entry.relaySpeakingUntil = Date.now() + 260;
+      }
+
+      if (!entry.relayGainNode) {
+        const gain = ctx.createGain();
+        const peerVol = this.peerVolumes.get(fromId) ?? 1;
+        gain.gain.value = this.deafened ? 0 : Math.max(0, Math.min(4, peerVol * this.getEffectiveOutputGain()));
+        gain.connect(this.masterOutputGain || ctx.destination);
+        entry.relayGainNode = gain;
+      }
+
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuf;
+      src.connect(entry.relayGainNode);
+
+      const now = ctx.currentTime;
+      if (!entry.relayNextPlayTime || entry.relayNextPlayTime < now || entry.relayNextPlayTime - now > 0.35) {
+        entry.relayNextPlayTime = now + 0.045;
+      }
+      src.start(entry.relayNextPlayTime);
+      entry.relayNextPlayTime += audioBuf.duration;
+    } catch {
+      // Ignore malformed relay chunk
+    }
+  }
+
   removePeer(peerId) {
     const entry = this.peers.get(peerId);
     if (!entry) return;
@@ -1339,11 +1582,16 @@ export class VoiceMeshManager {
       }
     }
     try {
+      entry.relayGainNode?.disconnect();
+    } catch {}
+    entry.relayGainNode = null;
+    try {
       entry.pc.close();
     } catch {}
     this.peers.delete(peerId);
     this.peerUids.delete(peerId);
     this.speaking.delete(peerId);
+    this.syncRelayCapture();
     this.onSpeakingChange?.(new Map(this.speaking));
     this.emitRemoteVideos();
     if (this.localScreenStream) {
@@ -1383,6 +1631,10 @@ export class VoiceMeshManager {
     if (!entry) return;
     for (const tObj of entry.audioTracks?.values() || []) {
       this.syncRemoteTrackOutput(peerId, tObj);
+    }
+    if (entry.relayGainNode && this.audioCtx) {
+      const effectiveGain = this.deafened ? 0 : Math.max(0, Math.min(4, clamped * this.getEffectiveOutputGain()));
+      entry.relayGainNode.gain.setTargetAtTime(effectiveGain, this.audioCtx.currentTime, 0.015);
     }
   }
 
