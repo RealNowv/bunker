@@ -1832,11 +1832,12 @@ export default function App() {
   const canViewChannel = useCallback(
     (ch) => {
       if (!ch) return false;
+      if (ch.type === 'voice' && activeVoiceChannelId && ch.id === activeVoiceChannelId) return true;
       if (myRoomPerms.manageChannels) return true;
       if (!ch.isPrivate) return true;
       return (ch.allowedViewRoleIds || []).some((id) => myRoomPerms.myRoleIds.includes(id));
     },
-    [myRoomPerms.manageChannels, myRoomPerms.myRoleIds]
+    [myRoomPerms.manageChannels, myRoomPerms.myRoleIds, activeVoiceChannelId]
   );
   const canSendInChannel = useCallback(
     (ch) => {
@@ -2648,15 +2649,15 @@ export default function App() {
 
   // Voice Actions
   function handleJoinVoice(ch) {
-    if (!canSendInChannel(ch)) {
-      pushToast('🔒 Bu ses kanalına bağlanmak için gerekli role sahip değilsin.');
-      return;
-    }
-    // Already connected to this voice channel -> just switch view without re-joining or replaying SFX
+    // Already connected to this voice channel (including when moved into a private channel) -> just switch view
     if (activeVoiceChannelId && activeVoiceChannelId === ch.id) {
       setDmMode(false);
       setMainView('voice');
       setMobileMenuOpen(false);
+      return;
+    }
+    if (!canSendInChannel(ch)) {
+      pushToast('🔒 Bu ses kanalına bağlanmak için gerekli role sahip değilsin.');
       return;
     }
     if (!wsRef.current || wsRef.current.readyState !== 1) {
