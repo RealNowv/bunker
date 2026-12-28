@@ -53,6 +53,8 @@ function isSafeHttpUrl(val) {
   return /^https?:\/\/[^\s]+$/i.test(String(val || '').trim());
 }
 
+const gameCoverMemCache = new Map();
+
 export default function UserProfilePopout({
   popout,
   currentUserId,
@@ -74,11 +76,45 @@ export default function UserProfilePopout({
   const [quickDmText, setQuickDmText] = useState('');
   const [sendingDm, setSendingDm] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [gameCoverUrl, setGameCoverUrl] = useState(null);
+  const [gameCoverBroken, setGameCoverBroken] = useState(false);
+
+  const activePlayingGame = popout?.target?.playingGame || '';
 
   useEffect(() => {
     setQuickDmText('');
     setCopiedLink(false);
   }, [popout?.target?.uid]);
+
+  useEffect(() => {
+    setGameCoverBroken(false);
+    const name = String(activePlayingGame || '').trim();
+    if (!name) {
+      setGameCoverUrl(null);
+      return;
+    }
+    const key = name.toLowerCase();
+    if (gameCoverMemCache.has(key)) {
+      setGameCoverUrl(gameCoverMemCache.get(key));
+      return;
+    }
+    let cancelled = false;
+    setGameCoverUrl(null);
+    fetch(`/api/game-cover?name=${encodeURIComponent(name)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        const url = data?.imageUrl || null;
+        gameCoverMemCache.set(key, url);
+        setGameCoverUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setGameCoverUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activePlayingGame]);
 
   useLayoutEffect(() => {
     if (!popout || !cardRef.current) return;
@@ -299,7 +335,19 @@ export default function UserProfilePopout({
 
           {t.playingGame && (
             <div className="profile-playing-card">
-              <div className="profile-playing-icon" aria-hidden="true">🎮</div>
+              {gameCoverUrl && !gameCoverBroken ? (
+                <img
+                  src={gameCoverUrl}
+                  alt={t.playingGame}
+                  className="profile-playing-cover"
+                  referrerPolicy="no-referrer"
+                  onError={() => setGameCoverBroken(true)}
+                />
+              ) : (
+                <div className="profile-playing-fallback" aria-hidden="true">
+                  {String(t.playingGame).trim().charAt(0).toUpperCase() || 'G'}
+                </div>
+              )}
               <div className="profile-playing-meta">
                 <span className="profile-playing-label">OYNUYOR</span>
                 <strong className="profile-playing-name">{t.playingGame}</strong>

@@ -377,6 +377,7 @@ function ensureOverlayWindow() {
     width: 270,
     height: 440,
     frame: false,
+    thickFrame: false,
     transparent: true,
     resizable: false,
     movable: false,
@@ -396,7 +397,8 @@ function ensureOverlayWindow() {
     },
   });
 
-  overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+  // Pure click-through without Windows mouse-move hook (prevents input conflicts/flicker in DirectX/anti-cheat games)
+  overlayWindow.setIgnoreMouseEvents(true);
   overlayWindow.setAlwaysOnTop(true, 'screen-saver');
   try {
     overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -414,6 +416,14 @@ function ensureOverlayWindow() {
         overlayWindow.loadFile(path.join(__dirname, 'overlay.html')).catch(() => {});
       }
     }
+  });
+  overlayWindow.webContents.on('render-process-gone', () => {
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      try {
+        overlayWindow.destroy();
+      } catch {}
+    }
+    overlayWindow = null;
   });
   overlayWindow.webContents.on('did-finish-load', () => {
     if (lastOverlayState && overlayWindow && !overlayWindow.isDestroyed()) {
@@ -569,9 +579,11 @@ function syncOverlayWindow() {
     if (!win.webContents.isLoading()) {
       win.webContents.send('bunker:overlay-render', renderState);
     }
-    win.setAlwaysOnTop(true, 'screen-saver');
     if (!win.isVisible()) {
-      win.showInactive();
+      try {
+        win.setAlwaysOnTop(true, 'screen-saver');
+        win.showInactive();
+      } catch {}
     }
   }
 }
@@ -858,6 +870,13 @@ while ($true) {
     child.on('exit', () => {
       if (gameMonitorProc === child) {
         gameMonitorProc = null;
+        if (!isQuitting) {
+          setTimeout(() => {
+            if (!isQuitting && !gameMonitorProc) {
+              startGameMonitor();
+            }
+          }, 5000);
+        }
       }
     });
   } catch {}
@@ -885,7 +904,7 @@ ipcMain.on('bunker:voice-overlay-state', (_event, payload) => {
 // ============================================================
 // Built-in Portable .exe Self-Updater (zero manual downloads!)
 // ============================================================
-const DESKTOP_BUILD = 2;
+const DESKTOP_BUILD = 3;
 let desktopUpdateStatus = { state: 'idle', currentBuild: DESKTOP_BUILD };
 let stagedUpdatePath = null;
 let updateCheckInFlight = false;

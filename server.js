@@ -109,17 +109,16 @@ const APP_VERSION_INFO = {
   appVersion: '1.1',
   buildId: computeBuildId(),
   desktopVersion: '1.1',
-  desktopBuild: 2,
+  desktopBuild: 3,
   desktopDownloadUrl: 'https://drive.google.com/file/d/1R8f1PknKq5FDxfgozC0STw-MUARefNVz/view',
   desktopDirectDownloadUrl:
     'https://drive.usercontent.google.com/download?id=1R8f1PknKq5FDxfgozC0STw-MUARefNVz&export=download&confirm=t',
   changelog: [
-    'Otomatik Masaüstü Güncelleyici: yeni .exe sürümleri artık arka planda otomatik inip tek tıkla kendini günceller.',
-    'Canlı Oyun Algılama: Steam, Riot, Epic ve PC oyunlarını algılayıp profilde ve üye listesinde "Oynuyor" gösterir.',
-    'Oyun İçi Sol Üst Ses Overlay\'i + Ctrl+Shift+O arayüz kısayolu (sadece oyunlarda görünür, avatar etrafı yeşil halka).',
-    '48 kHz Fullband Opus ses kalitesi + yayın EQ + 0 ms anlık mesaj gönderimi.',
-    'Çiz & Bil Gartic Klasik 3 sütunlu tasarım, tam ekran modu, 1.566 kelime ve tekrarsız deste.',
-    'Sohbet üstünde sabit WhatsApp tarzı oylamalı etkinlik kartı, Denizci rozeti ve Windows otomatik başlatma.',
+    'Oyun içi ses overlay kararlılığı artırıldı (Windows fare hook ve DWM çakışmaları giderildi).',
+    'Profilde "Oynuyor" kartında artık gerçek oyun kapak fotoğrafı görünüyor.',
+    'Otomatik Masaüstü Güncelleyici: yeni .exe sürümleri arka planda inip tek tıkla kendini günceller.',
+    'Android .apk ve mobil/tablet arayüz desteği eklendi.',
+    'CGNAT/Simetrik NAT için otomatik WebSocket ses köprüsü eklendi.',
   ],
 };
 
@@ -127,6 +126,86 @@ const APP_VERSION_INFO = {
 app.get('/api/version', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, max-age=0');
   res.json(APP_VERSION_INFO);
+});
+
+// Game cover art lookup (curated non-Steam titles + live Steam Store Search API with in-memory cache)
+const KNOWN_GAME_COVERS = {
+  valorant: 'https://cmsassets.rgpub.io/sanity/images/dsfx7636/news/9eb028de391e65072d06e77f06d0955f66b9fa2c-1920x1080.jpg?auto=format&fit=fill&q=80&w=320',
+  'league of legends': 'https://ddragon.leagueoflegends.com/cdn/img/champion/splash/Ahri_0.jpg',
+  'teamfight tactics': 'https://ddragon.leagueoflegends.com/cdn/img/champion/splash/Pengu_0.jpg',
+  minecraft: 'https://www.minecraft.net/content/dam/games/minecraft/key-art/Vanilla-PMP_Collection-Carousel-0_Buzzy-Bees_1280x768.jpg',
+  fortnite: 'https://cdn2.unrealengine.com/social-image-chapter4-s3-3840x2160-d35912cc25ad.jpg',
+  roblox: 'https://images.rbxcdn.com/d66ae37d46e00a1ecacfe9531986690a.jpg',
+  'genshin impact': 'https://fastcdn.hoyoverse.com/content-v2/plat/124031/5d2ba4371115d26de4c574b28311aed8_3769000501297719684.jpeg',
+  'counter-strike 2': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/730/header.jpg',
+  cs2: 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/730/header.jpg',
+  'grand theft auto v': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/271590/header.jpg',
+  'gta v': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/271590/header.jpg',
+  fivem: 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/271590/header.jpg',
+  'rocket league': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/252950/header.jpg',
+  'apex legends': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1172470/header.jpg',
+  'dota 2': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/570/header.jpg',
+  rust: 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/252490/header.jpg',
+  pubg: 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/578080/header.jpg',
+  'overwatch 2': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/2357570/header.jpg',
+  'rainbow six siege': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/359550/header.jpg',
+  'elden ring': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1245620/header.jpg',
+  'cyberpunk 2077': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1091500/header.jpg',
+  'lethal company': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1966720/header.jpg',
+  'r.e.p.o.': 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/3241660/header.jpg',
+};
+const gameCoverCache = new Map(); // lowerName -> { imageUrl: string|null, ts: number }
+
+app.get('/api/game-cover', async (req, res) => {
+  const rawName = typeof req.query.name === 'string' ? req.query.name.trim().slice(0, 80) : '';
+  if (!rawName) {
+    return res.json({ imageUrl: null });
+  }
+  const key = rawName.toLowerCase();
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+
+  if (KNOWN_GAME_COVERS[key]) {
+    return res.json({ imageUrl: KNOWN_GAME_COVERS[key] });
+  }
+  for (const [knownKey, knownUrl] of Object.entries(KNOWN_GAME_COVERS)) {
+    if (key.includes(knownKey) || knownKey.includes(key)) {
+      return res.json({ imageUrl: knownUrl });
+    }
+  }
+
+  const cached = gameCoverCache.get(key);
+  if (cached && Date.now() - cached.ts < 24 * 60 * 60 * 1000) {
+    return res.json({ imageUrl: cached.imageUrl });
+  }
+
+  let imageUrl = null;
+  try {
+    const steamRes = await fetch(
+      `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(rawName)}&l=english&cc=US`,
+      {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(3500),
+      }
+    );
+    if (steamRes.ok) {
+      const data = await steamRes.json();
+      const first = Array.isArray(data?.items) ? data.items[0] : null;
+      if (first?.id) {
+        imageUrl = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${first.id}/header.jpg`;
+      } else if (first?.tiny_image) {
+        imageUrl = first.tiny_image;
+      }
+    }
+  } catch {
+    // Ignore lookup timeout/error
+  }
+
+  if (gameCoverCache.size >= 500) {
+    const oldestKey = gameCoverCache.keys().next().value;
+    if (oldestKey) gameCoverCache.delete(oldestKey);
+  }
+  gameCoverCache.set(key, { imageUrl, ts: Date.now() });
+  return res.json({ imageUrl });
 });
 
 const DEFAULT_STUN_SERVERS = [
