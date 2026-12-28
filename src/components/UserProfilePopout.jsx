@@ -293,7 +293,7 @@ export default function UserProfilePopout({
           <div className="profile-identity-sub">
             {t.username && <span className="profile-popout-handle">@{t.username}</span>}
             <span className="profile-presence-tag">
-              {t.voiceChannelId ? '🔊 Ses kanalında' : STATUS_LABELS[statusMode] || 'Çevrimiçi'}
+              {STATUS_LABELS[statusMode] || 'Çevrimiçi'}
             </span>
           </div>
 

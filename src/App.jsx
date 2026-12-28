@@ -4864,11 +4864,9 @@ export default function App() {
                             ? '🔇 Susturuldu'
                             : isOnline && live?.playingGame
                               ? `🎮 ${live.playingGame} oynuyor`
-                              : live?.voiceChannelId
-                                ? '🔊 Ses kanalında'
-                                : isOnline
-                                  ? live?.statusText || 'Çevrimiçi'
-                                  : 'Çevrimdışı',
+                              : isOnline
+                                ? live?.statusText || 'Çevrimiçi'
+                                : 'Çevrimdışı',
                         };
                       })
                     : presence.map((p) => ({
@@ -4897,9 +4895,7 @@ export default function App() {
                           ? '🔇 Susturuldu'
                           : p.playingGame
                             ? `🎮 ${p.playingGame} oynuyor`
-                            : p.voiceChannelId
-                              ? '🔊 Ses kanalında'
-                              : p.statusText || 'Çevrimiçi',
+                            : p.statusText || 'Çevrimiçi',
                       }));
 
                 const onlineMembers = flatMembers.filter((m) => m.isOnline);
