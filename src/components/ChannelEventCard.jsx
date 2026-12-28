@@ -410,6 +410,10 @@ export function CreateEventModal({ open, roomId, channelId, userId, onClose, onC
       setError('Lütfen bir etkinlik başlığı girin.');
       return;
     }
+    if (cleanTitle.length > 100) {
+      setError('Etkinlik başlığı en fazla 100 karakter olabilir.');
+      return;
+    }
     if (cleanOptions.length < 2) {
       setError('En az 2 seçenek girmelisiniz.');
       return;
@@ -470,11 +474,14 @@ export function CreateEventModal({ open, roomId, channelId, userId, onClose, onC
 
         <div className="event-modal-body">
           <label className="event-modal-field">
-            <span>Etkinlik Başlığı</span>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>Etkinlik Başlığı</span>
+              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{title.length}/100</span>
+            </div>
             <input
               type="text"
               className="text-input"
-              maxLength={120}
+              maxLength={100}
               placeholder="Örn: Bu akşam saat kaçta toplanıyoruz?"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
