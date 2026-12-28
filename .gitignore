@@ -3,6 +3,9 @@ node_modules/
 desktop/node_modules/
 dist/
 desktop/dist/
+android/build/
+android/dist/
+android/*.jks
 *.log
 .DS_Store
 

@@ -36,6 +36,8 @@ import {
   Bell,
   BellOff,
   BarChart3,
+  Users,
+  Smartphone,
 } from 'lucide-react';
 import {
   supabase,
@@ -325,6 +327,7 @@ export default function App() {
   // Navigation & Modals
   const [mainView, setMainView] = useState('chat'); // 'chat' | 'voice' | 'games'
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileMembersOpen, setMobileMembersOpen] = useState(false);
   const [createRoomOpen, setCreateRoomOpen] = useState(false);
   const [joinRoomOpen, setJoinRoomOpen] = useState(false);
   const [pendingInviteCode, setPendingInviteCode] = useState('');
@@ -351,9 +354,16 @@ export default function App() {
     return (
       window.matchMedia?.('(display-mode: standalone)')?.matches ||
       window.navigator?.standalone === true ||
-      navigator.userAgent.includes('BunkerDesktop')
+      navigator.userAgent.includes('BunkerDesktop') ||
+      navigator.userAgent.includes('BunkerAndroid')
     );
   });
+  const isIosBrowser = useMemo(() => {
+    if (typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent || '';
+    const isIos = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    return isIos && !isStandaloneApp;
+  }, [isStandaloneApp]);
 
   useEffect(() => {
     const onBeforeInstall = (e) => {
@@ -4054,6 +4064,41 @@ export default function App() {
           )}
 
           <div className="top-header-right">
+            {!isStandaloneApp && (pwaInstallPrompt || isIosBrowser) && (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Uygulamayı telefona/tablete yükle"
+                title="Uygulamayı Ana Ekrana Yükle"
+                onClick={async () => {
+                  if (pwaInstallPrompt) {
+                    try {
+                      pwaInstallPrompt.prompt();
+                      await pwaInstallPrompt.userChoice;
+                      setPwaInstallPrompt(null);
+                    } catch {}
+                  } else if (isIosBrowser) {
+                    pushToast('📱 iPhone/iPad: Safari altındaki Paylaş (⬆️) butonuna bas → "Ana Ekrana Ekle" seç.');
+                  }
+                }}
+              >
+                <Smartphone size={16} aria-hidden="true" />
+              </button>
+            )}
+            {user && !dmMode && activeRoom && mainView === 'chat' && (
+              <button
+                type="button"
+                className={`icon-btn mobile-members-btn ${mobileMembersOpen ? 'active' : ''}`}
+                aria-label="Üyeleri göster/gizle"
+                title="Üyeler"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setMobileMembersOpen((v) => !v);
+                }}
+              >
+                <Users size={17} aria-hidden="true" />
+              </button>
+            )}
             {user && (
               <button
                 type="button"
@@ -4823,7 +4868,17 @@ export default function App() {
               </div>
             </div>
 
-            <aside className="members-panel scroller" aria-label="Oda üyeleri">
+            {(mobileMenuOpen || mobileMembersOpen) && (
+              <div
+                className="mobile-drawer-backdrop"
+                aria-hidden="true"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setMobileMembersOpen(false);
+                }}
+              />
+            )}
+            <aside className={`members-panel scroller ${mobileMembersOpen ? 'mobile-open' : ''}`} aria-label="Oda üyeleri">
               {(() => {
                 const flatMembers =
                   roomMembers.length > 0
