@@ -34,6 +34,7 @@ javac --release 11 \
   -cp "$PLATFORM_JAR" \
   -d "$BUILD_DIR/classes" \
   "$BUILD_DIR/gen/com/bunker/app/R.java" \
+  "$ANDROID_DIR/src/com/bunker/app/ScreenCaptureService.java" \
   "$ANDROID_DIR/src/com/bunker/app/MainActivity.java"
 
 # 4. Convert .class to Dalvik bytecode (classes.dex)

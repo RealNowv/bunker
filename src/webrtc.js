@@ -1747,6 +1747,98 @@ export class VoiceMeshManager {
     this.applyScreenSenderParameters();
   }
 
+  async startNativeAndroidScreenShare() {
+    if (typeof window === 'undefined' || !window.BunkerAndroid?.startScreenShare) {
+      return null;
+    }
+    return new Promise((resolve, reject) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 720;
+      canvas.height = 1280;
+      const ctx = canvas.getContext('2d');
+      if (!ctx || typeof canvas.captureStream !== 'function') {
+        reject(new Error('Canvas captureStream not supported'));
+        return;
+      }
+
+      let settled = false;
+      let stopped = false;
+      let drawing = false;
+      const img = new Image();
+
+      const cleanupNativeHooks = () => {
+        stopped = true;
+        if (window.__bunkerOnNativeScreenFrame === onFrame) delete window.__bunkerOnNativeScreenFrame;
+        if (window.__bunkerOnNativeScreenStarted === onStarted) delete window.__bunkerOnNativeScreenStarted;
+        if (window.__bunkerOnNativeScreenError === onError) delete window.__bunkerOnNativeScreenError;
+        if (window.__bunkerOnNativeScreenStopped === onStopped) delete window.__bunkerOnNativeScreenStopped;
+      };
+
+      const onFrame = (b64, w, h) => {
+        if (stopped || drawing || !b64) return;
+        drawing = true;
+        if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        img.onload = () => {
+          try {
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          } catch {}
+          drawing = false;
+        };
+        img.onerror = () => {
+          drawing = false;
+        };
+        img.src = `data:image/jpeg;base64,${b64}`;
+      };
+
+      const onStarted = (w, h) => {
+        if (settled) return;
+        settled = true;
+        if (w > 0 && h > 0) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        ctx.fillStyle = '#0d0f12';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        const stream = canvas.captureStream(20);
+        stream._isNativeAndroidScreen = true;
+        stream._cleanupNative = cleanupNativeHooks;
+        resolve(stream);
+      };
+
+      const onError = (reason) => {
+        cleanupNativeHooks();
+        if (!settled) {
+          settled = true;
+          const err = new Error(reason || 'Ekran paylaşımı reddedildi');
+          if (reason === 'denied') err.name = 'NotAllowedError';
+          reject(err);
+        }
+      };
+
+      const onStopped = () => {
+        cleanupNativeHooks();
+        if (this.localScreenStream?._isNativeAndroidScreen) {
+          this.stopScreenShare();
+        }
+      };
+
+      window.__bunkerOnNativeScreenFrame = onFrame;
+      window.__bunkerOnNativeScreenStarted = onStarted;
+      window.__bunkerOnNativeScreenError = onError;
+      window.__bunkerOnNativeScreenStopped = onStopped;
+
+      try {
+        window.BunkerAndroid.startScreenShare();
+      } catch (err) {
+        cleanupNativeHooks();
+        reject(err);
+      }
+    });
+  }
+
   async startScreenShare(options = {}) {
     if (this.localScreenStream) return true;
     const resolution = options.resolution || this.settings.screenResolution || '1080p';
@@ -1758,26 +1850,72 @@ export class VoiceMeshManager {
     this.settings.screenAudio = shareAudio;
 
     const preset = SCREEN_RESOLUTION_PRESETS[resolution] || SCREEN_RESOLUTION_PRESETS['1080p'];
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+    const isMobileOrTablet = /Android|iPhone|iPad|iPod|Mobile|Tablet/i.test(ua);
 
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          width: { ideal: preset.width },
-          height: { ideal: preset.height },
-          frameRate: { ideal: fps, max: fps },
-          cursor: 'always',
-        },
-        audio: shareAudio
-          ? {
-              echoCancellation: false,
-              noiseSuppression: false,
-              autoGainControl: false,
-              sampleRate: 48000,
-            }
-          : false,
-      });
+      let stream = null;
 
-      // Resume AudioContext immediately in case Windows screen picker suspended it
+      // 1. Native Bunker Android APK screen share bridge (MediaProjection -> canvas stream)
+      if (typeof window !== 'undefined' && window.BunkerAndroid?.startScreenShare) {
+        stream = await this.startNativeAndroidScreenShare();
+      } else {
+        // 2. Standard Web getDisplayMedia (desktop browsers + Android Chrome/Edge/Tablet browsers)
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+          this.onStatusMessage?.(
+            'Bu tarayıcı ekran paylaşımını desteklemiyor. Android\'de Chrome veya Bunker Android uygulamasını kullan.'
+          );
+          return false;
+        }
+
+        const primaryConstraints = isMobileOrTablet
+          ? {
+              video: {
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+                frameRate: { ideal: 30 },
+              },
+              audio: shareAudio,
+            }
+          : {
+              video: {
+                width: { ideal: preset.width },
+                height: { ideal: preset.height },
+                frameRate: { ideal: fps, max: fps },
+                cursor: 'always',
+              },
+              audio: shareAudio
+                ? {
+                    echoCancellation: false,
+                    noiseSuppression: false,
+                    autoGainControl: false,
+                    sampleRate: 48000,
+                  }
+                : false,
+            };
+
+        try {
+          stream = await navigator.mediaDevices.getDisplayMedia(primaryConstraints);
+        } catch (firstErr) {
+          if (firstErr?.name === 'NotAllowedError' || firstErr?.name === 'AbortError') {
+            throw firstErr;
+          }
+          // Fallback 1: relax video/audio constraints (needed on many Android/tablet browsers)
+          try {
+            stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: shareAudio });
+          } catch (secondErr) {
+            if (secondErr?.name === 'NotAllowedError' || secondErr?.name === 'AbortError') {
+              throw secondErr;
+            }
+            // Fallback 2: video-only screen share
+            stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+          }
+        }
+      }
+
+      if (!stream) return false;
+
+      // Resume AudioContext immediately in case OS screen picker suspended it
       this.ensureAudioContext();
 
       this.localScreenStream = stream;
@@ -1802,7 +1940,7 @@ export class VoiceMeshManager {
       this.onLocalScreenChange?.(stream);
       return true;
     } catch (err) {
-      if (err?.name !== 'NotAllowedError') {
+      if (err?.name !== 'NotAllowedError' && err?.name !== 'AbortError') {
         this.onStatusMessage?.('Ekran paylaşımı başlatılamadı.');
       }
       return false;
@@ -1811,6 +1949,15 @@ export class VoiceMeshManager {
 
   stopScreenShare() {
     if (!this.localScreenStream) return;
+    const wasNative = Boolean(this.localScreenStream._isNativeAndroidScreen);
+    try {
+      this.localScreenStream._cleanupNative?.();
+    } catch {}
+    if (wasNative && typeof window !== 'undefined' && window.BunkerAndroid?.stopScreenShare) {
+      try {
+        window.BunkerAndroid.stopScreenShare();
+      } catch {}
+    }
     for (const entry of this.peers.values()) {
       for (const sender of entry.screenSenders) {
         try {
