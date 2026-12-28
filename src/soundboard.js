@@ -36,9 +36,50 @@ function createNoiseBuffer(ctx, durationSec) {
   return buffer;
 }
 
+let activeNotifClip = null;
+let notifBaseAudio = null;
+
+export function playNotificationSound(volume = 0.65) {
+  if (volume <= 0 || typeof Audio === 'undefined') return false;
+  try {
+    const url = '/sfx/notification.mp3?v=1';
+    if (!notifBaseAudio) {
+      notifBaseAudio = new Audio(url);
+      notifBaseAudio.preload = 'auto';
+    }
+    if (activeNotifClip && !activeNotifClip.paused && !activeNotifClip.ended) {
+      try {
+        activeNotifClip.pause();
+        activeNotifClip.currentTime = 0;
+      } catch {}
+    }
+    const inst = notifBaseAudio.cloneNode(true);
+    inst.volume = Math.min(1, Math.max(0, volume));
+    activeNotifClip = inst;
+    const clearActive = () => {
+      if (activeNotifClip === inst) activeNotifClip = null;
+    };
+    inst.addEventListener('ended', clearActive, { once: true });
+    inst.addEventListener('error', clearActive, { once: true });
+    const p = inst.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(clearActive);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function playSoundEffect(soundId, volume = 0.65) {
+  if (volume <= 0) return;
+
+  if (soundId === 'ping') {
+    if (playNotificationSound(Math.min(1, volume * 1.4))) return;
+  }
+
   const ctx = getCtx();
-  if (!ctx || volume <= 0) return;
+  if (!ctx) return;
 
   const now = ctx.currentTime;
   const master = ctx.createGain();
