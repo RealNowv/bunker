@@ -19,26 +19,26 @@ export const NOISE_SUPPRESSION_PROFILES = {
   standard: {
     hpFreq: 75,
     lpFreq: 16500,
-    gateMarginDb: 7,
-    minGateDb: -52,
-    voiceRatioMin: 0.22,
-    holdMs: 360,
+    gateMarginDb: 5,
+    minGateDb: -60,
+    voiceRatioMin: 0.10,
+    holdMs: 450,
   },
   strong: {
     hpFreq: 90,
     lpFreq: 15000,
-    gateMarginDb: 10,
-    minGateDb: -47,
-    voiceRatioMin: 0.30,
-    holdMs: 340,
+    gateMarginDb: 6,
+    minGateDb: -56,
+    voiceRatioMin: 0.14,
+    holdMs: 420,
   },
   aggressive: {
     hpFreq: 110,
     lpFreq: 13500,
-    gateMarginDb: 13,
-    minGateDb: -41,
-    voiceRatioMin: 0.38,
-    holdMs: 300,
+    gateMarginDb: 8,
+    minGateDb: -50,
+    voiceRatioMin: 0.20,
+    holdMs: 360,
   },
 };
 
@@ -161,9 +161,8 @@ function enhanceOpusSdp(sdp, quality = 'high') {
   const extraParams = [
     'useinbandfec=1',
     'minptime=10',
-    'maxplaybackrate=48000',
     `maxaveragebitrate=${bitrate}`,
-    ...(stereo ? ['stereo=1', 'sprop-stereo=1'] : ['stereo=0']),
+    ...(stereo ? ['stereo=1', 'sprop-stereo=1'] : []),
   ];
 
   let foundFmtp = false;
@@ -259,6 +258,77 @@ export class VoiceMeshManager {
 
     this.audioCtx = null;
     this.meterTimer = null;
+
+    this._onUserGestureUnlock = () => {
+      this.unlockAudioPlayback();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pointerdown', this._onUserGestureUnlock, { passive: true });
+      window.addEventListener('keydown', this._onUserGestureUnlock, { passive: true });
+    }
+  }
+
+  getRemoteAudioContainer() {
+    if (typeof document === 'undefined' || !document.body) return null;
+    let root = document.getElementById('bunker-remote-audio-root');
+    if (!root) {
+      root = document.createElement('div');
+      root.id = 'bunker-remote-audio-root';
+      root.setAttribute('aria-hidden', 'true');
+      root.style.cssText =
+        'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;';
+      document.body.appendChild(root);
+    }
+    return root;
+  }
+
+  unlockAudioPlayback() {
+    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+      this.audioCtx.resume().catch(() => {});
+    }
+    if (this.masterOutputEl && this.masterOutputEl.paused) {
+      this.masterOutputEl.play().catch(() => {});
+    }
+    for (const entry of this.peers.values()) {
+      for (const tObj of entry.audioTracks?.values() || []) {
+        if (tObj.audioEl && tObj.audioEl.paused) {
+          tObj.audioEl.play().catch(() => {});
+        }
+      }
+    }
+  }
+
+  syncRemoteTrackOutput(peerId, tObj) {
+    if (!tObj) return;
+    const peerVol = this.peerVolumes.get(peerId) ?? 1;
+    const effectiveGain = this.deafened ? 0 : Math.max(0, Math.min(4, peerVol * this.getEffectiveOutputGain()));
+    const useBoost = effectiveGain > 1.001 && Boolean(tObj.gainNode && this.audioCtx && this.masterOutputGain);
+
+    if (useBoost) {
+      if (tObj.audioEl) {
+        tObj.audioEl.muted = true;
+      }
+      tObj.gainNode.gain.setTargetAtTime(effectiveGain, this.audioCtx.currentTime, 0.015);
+    } else {
+      if (tObj.gainNode && this.audioCtx) {
+        tObj.gainNode.gain.setTargetAtTime(0, this.audioCtx.currentTime, 0.01);
+      }
+      if (tObj.audioEl) {
+        tObj.audioEl.muted = this.deafened || effectiveGain <= 0.0001;
+        tObj.audioEl.volume = Math.max(0, Math.min(1, effectiveGain));
+        if (tObj.audioEl.paused) {
+          tObj.audioEl.play().catch(() => {});
+        }
+      }
+    }
+  }
+
+  syncAllRemoteTrackOutputs() {
+    for (const [peerId, entry] of this.peers.entries()) {
+      for (const tObj of entry.audioTracks?.values() || []) {
+        this.syncRemoteTrackOutput(peerId, tObj);
+      }
+    }
   }
 
   ensureAudioContext() {
@@ -280,7 +350,7 @@ export class VoiceMeshManager {
     if (!ctx || this.masterOutputGain) return;
 
     const masterGain = ctx.createGain();
-    masterGain.gain.value = this.getEffectiveOutputGain();
+    masterGain.gain.value = 1;
     this.masterOutputGain = masterGain;
 
     // If an explicit output device is selected and supported, route via setSinkId
@@ -296,6 +366,8 @@ export class VoiceMeshManager {
         el.autoplay = true;
         el.playsInline = true;
         el.srcObject = dest.stream;
+        const root = this.getRemoteAudioContainer();
+        if (root) root.appendChild(el);
         el.setSinkId(sinkId).catch(() => {});
         el.play().catch(() => {});
         this.masterOutputDest = dest;
@@ -323,10 +395,20 @@ export class VoiceMeshManager {
   async setAudioOutputDevice(deviceId) {
     this.settings.audioOutputDeviceId = deviceId || '';
     const sinkId = this.settings.audioOutputDeviceId;
+
+    // Apply directly to all active remote <audio> elements (primary playback path for 0-100%)
+    for (const entry of this.peers.values()) {
+      for (const tObj of entry.audioTracks?.values() || []) {
+        if (tObj.audioEl && typeof tObj.audioEl.setSinkId === 'function') {
+          tObj.audioEl.setSinkId(sinkId).catch(() => {});
+        }
+      }
+    }
+
     const ctx = this.audioCtx;
     if (!ctx) return;
 
-    // Preferred modern Chrome/Edge Web Audio AudioContext.setSinkId
+    // Preferred modern Chrome/Edge Web Audio AudioContext.setSinkId (for >100% boost path)
     if (typeof ctx.setSinkId === 'function') {
       try {
         await ctx.setSinkId(sinkId);
@@ -347,6 +429,8 @@ export class VoiceMeshManager {
           el.autoplay = true;
           el.playsInline = true;
           el.srcObject = dest.stream;
+          const root = this.getRemoteAudioContainer();
+          if (root) root.appendChild(el);
           el.play().catch(() => {});
           this.masterOutputDest = dest;
           this.masterOutputEl = el;
@@ -374,9 +458,7 @@ export class VoiceMeshManager {
     if (this.inputGainNode && ctx) {
       this.inputGainNode.gain.setTargetAtTime(this.getEffectiveInputGain(), now, 0.02);
     }
-    if (this.masterOutputGain && ctx) {
-      this.masterOutputGain.gain.setTargetAtTime(this.getEffectiveOutputGain(), now, 0.02);
-    }
+    this.syncAllRemoteTrackOutputs();
     if (this.highPassNode && ctx) {
       this.highPassNode.frequency.setTargetAtTime(this.settings.noiseSuppression ? profile.hpFreq : 10, now, 0.02);
     }
@@ -512,9 +594,9 @@ export class VoiceMeshManager {
       analyser.fftSize = 512;
       analyser.smoothingTimeConstant = 0.25;
 
-      // 5. Smooth Adaptive Noise Gate gain node
+      // 5. Smooth Adaptive Noise Gate gain node (start open so initial speech is never clipped)
       const gateGain = ctx.createGain();
-      gateGain.gain.value = this.settings.noiseSuppression ? 0 : 1;
+      gateGain.gain.value = 1;
 
       const dest = ctx.createMediaStreamDestination();
 
@@ -538,7 +620,7 @@ export class VoiceMeshManager {
       this.localAnalyser = analyser;
       this.gateGainNode = gateGain;
       this.processedDestNode = dest;
-      this.gateOpen = !this.settings.noiseSuppression;
+      this.gateOpen = true;
       this.gateHoldUntil = 0;
       this.noiseFloorDb = -62;
 
@@ -655,6 +737,13 @@ export class VoiceMeshManager {
           this.applySenderBitrates();
         } catch {}
       }
+    } else if (entry.audioSender && typeof pc.getTransceivers === 'function') {
+      try {
+        const transceiver = pc.getTransceivers().find((t) => t.sender === entry.audioSender);
+        if (transceiver && (transceiver.direction === 'recvonly' || transceiver.direction === 'inactive')) {
+          transceiver.direction = 'sendrecv';
+        }
+      } catch {}
     }
 
     if (this.localCameraStream && entry.cameraSenders.length === 0) {
@@ -795,9 +884,9 @@ export class VoiceMeshManager {
       let changed = false;
       const nowMs = Date.now();
       const ctx = this.audioCtx;
-      // Keep AudioContext awake if OS/screen-share dialog briefly suspended it
-      if (ctx && ctx.state === 'suspended' && tickCount % 25 === 0) {
-        ctx.resume().catch(() => {});
+      // Keep AudioContext & remote <audio> elements awake if browser autoplay or OS briefly suspended them
+      if (tickCount % 25 === 0) {
+        this.unlockAudioPlayback();
       }
       const profile = this.getNoiseProfile();
 
@@ -1081,6 +1170,15 @@ export class VoiceMeshManager {
     audioEl.playsInline = true;
     audioEl.srcObject = singleStream;
 
+    const root = this.getRemoteAudioContainer();
+    if (root) {
+      root.appendChild(audioEl);
+    }
+
+    if (this.settings.audioOutputDeviceId && typeof audioEl.setSinkId === 'function') {
+      audioEl.setSinkId(this.settings.audioOutputDeviceId).catch(() => {});
+    }
+
     const trackEntry = {
       stream: singleStream,
       audioEl,
@@ -1091,18 +1189,16 @@ export class VoiceMeshManager {
     entry.audioTracks.set(track.id, trackEntry);
 
     const ctx = this.ensureAudioContext();
-    let routedViaWebAudio = false;
     if (ctx && this.masterOutputGain) {
       try {
-        // Keep muted hidden <audio> playing so Chromium continuously decodes the remote RTP audio track
-        audioEl.muted = true;
         const src = ctx.createMediaStreamSource(singleStream);
         const gain = ctx.createGain();
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 512;
 
-        const vol = this.peerVolumes.get(peerId) ?? 1;
-        gain.gain.value = vol;
+        // Default to 0 so normal 0-100% audio plays directly via DOM <audio> (avoids Chromium WebAudio silent remote stream bug).
+        // syncRemoteTrackOutput() raises this gain only when >100% boost is requested.
+        gain.gain.value = 0;
 
         src.connect(analyser);
         analyser.connect(gain);
@@ -1111,21 +1207,20 @@ export class VoiceMeshManager {
         trackEntry.sourceNode = src;
         trackEntry.gainNode = gain;
         trackEntry.analyser = analyser;
-        audioEl.play().catch(() => {});
-        routedViaWebAudio = true;
       } catch {
-        routedViaWebAudio = false;
+        // Fallback: direct <audio> playback still works without WebAudio analyser/boost
       }
     }
 
-    if (!routedViaWebAudio) {
-      audioEl.muted = this.deafened;
-      audioEl.volume = Math.min(1, (this.peerVolumes.get(peerId) ?? 1) * this.getEffectiveOutputGain());
-      if (this.settings.audioOutputDeviceId && typeof audioEl.setSinkId === 'function') {
-        audioEl.setSinkId(this.settings.audioOutputDeviceId).catch(() => {});
+    this.syncRemoteTrackOutput(peerId, trackEntry);
+    audioEl.play().catch(() => {});
+
+    track.onunmute = () => {
+      this.syncRemoteTrackOutput(peerId, trackEntry);
+      if (audioEl.paused) {
+        audioEl.play().catch(() => {});
       }
-      audioEl.play().catch(() => {});
-    }
+    };
 
     track.onended = () => {
       this.removeRemoteAudioTrack(entry, track.id);
@@ -1144,6 +1239,7 @@ export class VoiceMeshManager {
       try {
         tObj.audioEl.pause();
         tObj.audioEl.srcObject = null;
+        tObj.audioEl.remove();
       } catch {}
     }
     entry.audioTracks.delete(trackId);
@@ -1263,18 +1359,7 @@ export class VoiceMeshManager {
   setDeafened(deafened) {
     this.deafened = Boolean(deafened);
     this.applyMuteState();
-    if (this.masterOutputGain && this.audioCtx) {
-      this.masterOutputGain.gain.setTargetAtTime(this.getEffectiveOutputGain(), this.audioCtx.currentTime, 0.015);
-    }
-    for (const [peerId, entry] of this.peers.entries()) {
-      const vol = this.peerVolumes.get(peerId) ?? 1;
-      for (const tObj of entry.audioTracks?.values() || []) {
-        if (!tObj.gainNode && tObj.audioEl) {
-          tObj.audioEl.muted = this.deafened;
-          tObj.audioEl.volume = Math.min(1, vol * this.getEffectiveOutputGain());
-        }
-      }
-    }
+    this.syncAllRemoteTrackOutputs();
   }
 
   applyMuteState() {
@@ -1297,11 +1382,7 @@ export class VoiceMeshManager {
     const entry = this.peers.get(peerId);
     if (!entry) return;
     for (const tObj of entry.audioTracks?.values() || []) {
-      if (tObj.gainNode && this.audioCtx) {
-        tObj.gainNode.gain.setTargetAtTime(clamped, this.audioCtx.currentTime, 0.015);
-      } else if (tObj.audioEl) {
-        tObj.audioEl.volume = Math.min(1, clamped * this.getEffectiveOutputGain());
-      }
+      this.syncRemoteTrackOutput(peerId, tObj);
     }
   }
 
