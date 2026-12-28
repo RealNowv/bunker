@@ -5384,6 +5384,57 @@
     background: var(--accent-brand);
   }
 
+  .event-poll-voters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 2px;
+  }
+
+  .event-poll-voter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 140px;
+    padding: 2px 7px 2px 3px;
+    border-radius: var(--radius-pill);
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+    line-height: 1.2;
+  }
+
+  .event-poll-voter-chip.me {
+    background: rgba(255, 255, 255, 0.11);
+    border-color: rgba(255, 255, 255, 0.2);
+    color: var(--text-primary);
+  }
+
+  .event-poll-voter-avatar {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex-shrink: 0;
+  }
+
+  .event-poll-voter-avatar-fallback {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.62rem;
+    font-weight: 700;
+    color: #ffffff;
+  }
+
+  .event-poll-voter-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .event-modal-backdrop {
     position: fixed;
     inset: 0;

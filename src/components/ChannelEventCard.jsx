@@ -7,15 +7,41 @@ export function ChannelEventCard({
   channelId,
   userId,
   isRoomOwner,
+  roomMembers = [],
+  currentUserProfile = null,
   onActiveEventChange,
   onToast,
 }) {
   const [event, setEvent] = useState(null);
   const [votes, setVotes] = useState([]);
+  const [extraProfiles, setExtraProfiles] = useState({});
   const [votingIndex, setVotingIndex] = useState(null);
   const [closing, setClosing] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  const memberLookup = useMemo(() => {
+    const map = new Map();
+    if (Array.isArray(roomMembers)) {
+      for (const rm of roomMembers) {
+        if (!rm?.user_id) continue;
+        map.set(rm.user_id, {
+          name: rm.display_name || rm.username || 'Oyuncu',
+          avatarUrl: rm.avatar_url || null,
+          color: rm.avatar_color || '#5865f2',
+        });
+      }
+    }
+    if (userId && currentUserProfile) {
+      const existing = map.get(userId);
+      map.set(userId, {
+        name: currentUserProfile.displayName || existing?.name || 'Sen',
+        avatarUrl: currentUserProfile.avatarUrl || existing?.avatarUrl || null,
+        color: currentUserProfile.avatarColor || existing?.color || '#5865f2',
+      });
+    }
+    return map;
+  }, [roomMembers, userId, currentUserProfile]);
 
   const fetchVotes = useCallback(async (eventId) => {
     if (!eventId) {
@@ -30,6 +56,40 @@ export function ChannelEventCard({
       setVotes(data);
     }
   }, []);
+
+  // Fetch fallback profiles for voters not present in current roomMembers
+  useEffect(() => {
+    const missingIds = [];
+    for (const v of votes) {
+      if (v.user_id && !memberLookup.has(v.user_id) && !extraProfiles[v.user_id]) {
+        missingIds.push(v.user_id);
+      }
+    }
+    if (missingIds.length === 0) return;
+    const uniqueMissing = [...new Set(missingIds)];
+    let cancelled = false;
+    supabase
+      .from('profiles')
+      .select('id, display_name, username, avatar_url, avatar_color')
+      .in('id', uniqueMissing)
+      .then(({ data, error }) => {
+        if (cancelled || error || !Array.isArray(data)) return;
+        setExtraProfiles((prev) => {
+          const next = { ...prev };
+          for (const p of data) {
+            next[p.id] = {
+              name: p.display_name || p.username || 'Oyuncu',
+              avatarUrl: p.avatar_url || null,
+              color: p.avatar_color || '#5865f2',
+            };
+          }
+          return next;
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [votes, memberLookup, extraProfiles]);
 
   const fetchActiveEvent = useCallback(async () => {
     if (!channelId) {
@@ -111,19 +171,32 @@ export function ChannelEventCard({
 
   const voteStats = useMemo(() => {
     const counts = new Array(options.length).fill(0);
+    const votersByOption = Array.from({ length: options.length }, () => []);
     let myVote = null;
     for (const v of votes) {
       const idx = Number(v.option_index);
       if (Number.isInteger(idx) && idx >= 0 && idx < counts.length) {
         counts[idx] += 1;
+        const info = memberLookup.get(v.user_id) || extraProfiles[v.user_id] || {
+          name: 'Oyuncu',
+          avatarUrl: null,
+          color: '#5865f2',
+        };
+        votersByOption[idx].push({
+          userId: v.user_id,
+          name: info.name,
+          avatarUrl: info.avatarUrl,
+          color: info.color,
+          isMe: Boolean(userId && v.user_id === userId),
+        });
       }
       if (userId && v.user_id === userId) {
         myVote = idx;
       }
     }
     const total = counts.reduce((sum, n) => sum + n, 0);
-    return { counts, total, myVote };
-  }, [options.length, votes, userId]);
+    return { counts, votersByOption, total, myVote };
+  }, [options.length, votes, userId, memberLookup, extraProfiles]);
 
   const canClose = Boolean(userId && event && (event.created_by === userId || isRoomOwner));
 
@@ -233,6 +306,8 @@ export function ChannelEventCard({
               const count = voteStats.counts[idx] || 0;
               const pct = voteStats.total > 0 ? Math.round((count / voteStats.total) * 100) : 0;
               const isSelected = voteStats.myVote === idx;
+              const voters = voteStats.votersByOption[idx] || [];
+              const voterTitle = voters.length > 0 ? `Oy verenler: ${voters.map((v) => v.name).join(', ')}` : undefined;
               return (
                 <button
                   key={`${event.id}-opt-${idx}`}
@@ -240,6 +315,7 @@ export function ChannelEventCard({
                   className={`event-poll-option ${isSelected ? 'selected' : ''}`}
                   disabled={votingIndex !== null}
                   aria-pressed={isSelected}
+                  title={voterTitle}
                   onClick={() => handleVote(idx)}
                 >
                   <div className="event-poll-option-top">
@@ -257,6 +333,33 @@ export function ChannelEventCard({
                   <div className="event-poll-bar-track" aria-hidden="true">
                     <div className="event-poll-bar-fill" style={{ width: `${pct}%` }} />
                   </div>
+                  {voters.length > 0 && (
+                    <div className="event-poll-voters" aria-label={`Oy verenler: ${voters.map((v) => v.name).join(', ')}`}>
+                      {voters.map((voter) => (
+                        <span
+                          key={voter.userId}
+                          className={`event-poll-voter-chip ${voter.isMe ? 'me' : ''}`}
+                        >
+                          {voter.avatarUrl ? (
+                            <img
+                              src={voter.avatarUrl}
+                              alt=""
+                              className="event-poll-voter-avatar"
+                            />
+                          ) : (
+                            <span
+                              className="event-poll-voter-avatar event-poll-voter-avatar-fallback"
+                              style={{ background: voter.color }}
+                              aria-hidden="true"
+                            >
+                              {(voter.name || '?').charAt(0).toUpperCase()}
+                            </span>
+                          )}
+                          <span className="event-poll-voter-name">{voter.name}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </button>
               );
             })}

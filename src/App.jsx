@@ -4384,6 +4384,8 @@ export default function App() {
                 channelId={activeTextChannelId}
                 userId={user?.id}
                 isRoomOwner={myRoomPerms.isRoomOwner}
+                roomMembers={roomMembers}
+                currentUserProfile={profile}
                 onActiveEventChange={setChannelHasActiveEvent}
                 onToast={pushToast}
               />
