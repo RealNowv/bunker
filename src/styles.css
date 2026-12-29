@@ -6636,4 +6636,62 @@
       grid-template-columns: 1fr;
     }
   }
+
+  /* Opt-in Live Stream Watch Banner & Sidebar Pill */
+  .live-watch-banner-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+
+  .live-watch-banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: var(--radius-md);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+  }
+
+  .live-watch-banner-text {
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+    flex: 1;
+    min-width: 0;
+  }
+
+  .live-watch-btn {
+    padding: 6px 14px;
+    font-size: 0.8rem;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  .sidebar-watch-btn {
+    margin-inline-start: auto;
+    border: 0;
+    border-radius: 999px;
+    padding: 2px 7px;
+    font-size: 0.62rem;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    background: var(--accent-red);
+    color: #ffffff;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: transform 0.12s ease, background-color 0.12s ease;
+  }
+
+  .sidebar-watch-btn:hover {
+    transform: scale(1.04);
+    filter: brightness(1.08);
+  }
+
+  .sidebar-watch-btn.watching {
+    background: var(--accent-green);
+    color: var(--accent-green-fg);
+  }
 }

@@ -251,6 +251,7 @@ export class VoiceMeshManager {
     onRemoteCamerasChange,
     onLocalScreenChange,
     onLocalCameraChange,
+    onWatchingStreamsChange,
     onStatusMessage,
   }) {
     this.sendSignal = sendSignal;
@@ -261,6 +262,7 @@ export class VoiceMeshManager {
     this.onRemoteCamerasChange = onRemoteCamerasChange;
     this.onLocalScreenChange = onLocalScreenChange;
     this.onLocalCameraChange = onLocalCameraChange;
+    this.onWatchingStreamsChange = onWatchingStreamsChange;
     this.onStatusMessage = onStatusMessage;
 
     this.rtcConfig = { ...RTC_CONFIG };
@@ -273,6 +275,19 @@ export class VoiceMeshManager {
     this.localCameraStream = null;
     this.micReadyPromise = null;
     this.joinSeq = 0;
+
+    // Opt-in stream watching ("İzle" button): only send screen tracks to peers who clicked İzle!
+    this.screenWatchers = new Set(); // broadcaster-side: peerIds watching our screen
+    this.watchingStreams = new Set(); // viewer-side: peerIds whose stream we are watching
+    this.mutedScreenAudioPeers = new Set(); // viewer-side: peerIds whose stream audio we muted
+
+    // Broadcaster-side outbound screen-audio echo gate (mutes system loopback while any remote friend talks!)
+    this.screenAudioSourceNode = null;
+    this.screenAudioGainNode = null;
+    this.screenAudioDestNode = null;
+    this.outboundScreenAudioTrack = null;
+    this.remoteDuckHoldUntil = 0;
+    this.outboundScreenDucked = false;
 
     this.settings = { ...DEFAULT_VOICE_SETTINGS };
     this.selectedAudioDeviceId = '';
@@ -301,7 +316,7 @@ export class VoiceMeshManager {
     this.masterOutputDest = null;
     this.masterOutputEl = null;
 
-    // peerId -> { pc, polite, makingOffer, ignoreOffer, signalQueue, pendingCandidates, iceRecoveryTimer, connectWatchdog, audioSender, screenSenders, cameraSenders, audioTracks, videoStreams, wsRelayActive, relayGainNode, relayNextPlayTime, relaySpeakingUntil }
+    // peerId -> { peerId, pc, polite, makingOffer, ignoreOffer, signalQueue, pendingCandidates, iceRecoveryTimer, connectWatchdog, audioSender, screenSenders, cameraSenders, audioTracks, videoStreams, wsRelayActive, relayGainNode, relayNextPlayTime, relaySpeakingUntil }
     this.peers = new Map();
     this.peerUids = new Map(); // peerId -> uid (used to clean stale peer connections on rapid reconnect)
     this.peerVolumes = new Map(); // peerId -> 0..2
@@ -379,12 +394,14 @@ export class VoiceMeshManager {
     if (!tObj) return;
     const peerVol = this.peerVolumes.get(peerId) ?? 1;
     const isScreenAudio = this.isScreenAudioTrack(peerId, tObj);
-    // When local user is speaking, duck ONLY the broadcaster's screen-share loopback audio
-    // so viewers never hear their own voice echoed back while keeping all voice tracks at 100%!
-    const duckFactor = isScreenAudio && this.localScreenAudioDucking ? 0.04 : 1;
-    const effectiveGain = this.deafened
-      ? 0
-      : Math.max(0, Math.min(4, peerVol * this.getEffectiveOutputGain() * duckFactor));
+    // Hard-mute ONLY screen-share loopback audio when viewer speaks OR manually mutes stream audio,
+    // keeping all voice tracks at 100%!
+    const screenAudioMuted =
+      isScreenAudio && (this.localScreenAudioDucking || this.mutedScreenAudioPeers.has(peerId));
+    const effectiveGain =
+      this.deafened || screenAudioMuted
+        ? 0
+        : Math.max(0, Math.min(4, peerVol * this.getEffectiveOutputGain()));
     const useBoost = effectiveGain > 1.001 && Boolean(tObj.gainNode && this.audioCtx && this.masterOutputGain);
 
     if (useBoost) {
@@ -397,13 +414,24 @@ export class VoiceMeshManager {
         tObj.gainNode.gain.setTargetAtTime(0, this.audioCtx.currentTime, 0.01);
       }
       if (tObj.audioEl) {
-        tObj.audioEl.muted = this.deafened || effectiveGain <= 0.0001;
+        tObj.audioEl.muted = this.deafened || screenAudioMuted || effectiveGain <= 0.0001;
         tObj.audioEl.volume = Math.max(0, Math.min(1, effectiveGain));
-        if (tObj.audioEl.paused) {
+        if (!tObj.audioEl.muted && tObj.audioEl.paused) {
           tObj.audioEl.play().catch(() => {});
         }
       }
     }
+  }
+
+  togglePeerScreenAudioMuted(peerId) {
+    if (!peerId) return false;
+    if (this.mutedScreenAudioPeers.has(peerId)) {
+      this.mutedScreenAudioPeers.delete(peerId);
+    } else {
+      this.mutedScreenAudioPeers.add(peerId);
+    }
+    this.syncScreenAudioTracksOnly();
+    return this.mutedScreenAudioPeers.has(peerId);
   }
 
   syncScreenAudioTracksOnly() {
@@ -860,15 +888,86 @@ export class VoiceMeshManager {
       }
     }
 
-    if (this.localScreenStream && entry.screenSenders.length === 0) {
-      for (const track of this.localScreenStream.getTracks()) {
-        if (track.readyState !== 'ended') {
+    if (this.localScreenStream && entry.screenSenders.length === 0 && entry.peerId && this.screenWatchers.has(entry.peerId)) {
+      this.attachScreenTracksToPeer(entry);
+    }
+  }
+
+  attachScreenTracksToPeer(entry) {
+    if (!entry || !entry.pc || entry.pc.signalingState === 'closed' || !this.localScreenStream) return;
+    if (entry.screenSenders.length > 0) return;
+    const videoTracks = this.localScreenStream.getVideoTracks().filter((t) => t.readyState !== 'ended');
+    const audioTrack =
+      this.outboundScreenAudioTrack && this.outboundScreenAudioTrack.readyState !== 'ended'
+        ? this.outboundScreenAudioTrack
+        : this.localScreenStream.getAudioTracks().find((t) => t.readyState !== 'ended') || null;
+    const tracksToSend = audioTrack ? [...videoTracks, audioTrack] : videoTracks;
+    for (const track of tracksToSend) {
+      try {
+        entry.screenSenders.push(entry.pc.addTrack(track, this.localScreenStream));
+      } catch {}
+    }
+    this.applySenderBitrates();
+    this.applyScreenSenderParameters();
+  }
+
+  setPeerScreenWatching(peerId, watching) {
+    if (!peerId) return;
+    const entry = this.peers.get(peerId);
+    if (watching) {
+      this.screenWatchers.add(peerId);
+      if (entry && this.localScreenStream) {
+        this.attachScreenTracksToPeer(entry);
+      }
+    } else {
+      this.screenWatchers.delete(peerId);
+      if (entry && entry.screenSenders.length > 0) {
+        for (const sender of entry.screenSenders) {
           try {
-            entry.screenSenders.push(pc.addTrack(track, this.localScreenStream));
+            entry.pc.removeTrack(sender);
           } catch {}
         }
+        entry.screenSenders = [];
+        if (this.localScreenStream) {
+          this.applyScreenSenderParameters();
+        }
       }
-      this.applyScreenSenderParameters();
+    }
+  }
+
+  watchPeerScreen(peerId) {
+    if (!peerId) return;
+    this.watchingStreams.add(peerId);
+    this.sendSignal(peerId, { screenWatch: true });
+    this.onWatchingStreamsChange?.(new Set(this.watchingStreams));
+  }
+
+  stopWatchingPeerScreen(peerId) {
+    if (!peerId) return;
+    const had = this.watchingStreams.delete(peerId);
+    this.mutedScreenAudioPeers.delete(peerId);
+    this.sendSignal(peerId, { screenWatch: false });
+    const entry = this.peers.get(peerId);
+    if (entry) {
+      const roles = this.peerStreamRoles.get(peerId) || {};
+      if (roles.screenStreamId && entry.videoStreams.has(roles.screenStreamId)) {
+        entry.videoStreams.delete(roles.screenStreamId);
+      } else {
+        for (const [sid] of Array.from(entry.videoStreams.entries())) {
+          if (!roles.cameraStreamId || sid !== roles.cameraStreamId) {
+            entry.videoStreams.delete(sid);
+          }
+        }
+      }
+      for (const [trackId, tObj] of Array.from(entry.audioTracks.entries())) {
+        if (this.isScreenAudioTrack(peerId, tObj)) {
+          this.removeRemoteAudioTrack(entry, trackId);
+        }
+      }
+      this.emitRemoteVideos();
+    }
+    if (had) {
+      this.onWatchingStreamsChange?.(new Set(this.watchingStreams));
     }
   }
 
@@ -1053,14 +1152,48 @@ export class VoiceMeshManager {
         }
       }
 
-      // Duck remote screen-share loopback audio while local user is speaking (+550ms echo tail)
+      // Viewer-side defense: hard-mute remote screen-share loopback audio while local user speaks (+850ms echo tail)
       if (localActive) {
-        this.localDuckUntil = nowMs + 550;
+        this.localDuckUntil = nowMs + 850;
       }
       const shouldDuckScreen = nowMs < (this.localDuckUntil || 0);
       if (Boolean(this.localScreenAudioDucking) !== shouldDuckScreen) {
         this.localScreenAudioDucking = shouldDuckScreen;
         this.syncScreenAudioTracksOnly();
+      }
+
+      // Broadcaster-side primary echo killer: mute outbound screen-share system loopback audio
+      // whenever ANY remote friend is speaking on the broadcaster's PC so NO ONE hears their voice echoed back!
+      if (this.screenAudioGainNode && ctx) {
+        let anyRemoteSpeakingNow = false;
+        if (!this.deafened) {
+          for (const [peerId, entry] of this.peers.entries()) {
+            if (nowMs < (entry.relaySpeakingUntil || 0)) {
+              anyRemoteSpeakingNow = true;
+              break;
+            }
+            if (entry.audioTracks) {
+              for (const tObj of entry.audioTracks.values()) {
+                if (this.isScreenAudioTrack(peerId, tObj)) continue;
+                if (tObj.analyser && rmsToDb(measureRms(tObj.analyser)) > -50) {
+                  anyRemoteSpeakingNow = true;
+                  break;
+                }
+              }
+            }
+            if (anyRemoteSpeakingNow) break;
+          }
+        }
+        if (anyRemoteSpeakingNow) {
+          this.remoteDuckHoldUntil = nowMs + 420;
+        }
+        const shouldDuckOutbound = nowMs < (this.remoteDuckHoldUntil || 0);
+        if (Boolean(this.outboundScreenDucked) !== shouldDuckOutbound) {
+          this.outboundScreenDucked = shouldDuckOutbound;
+          const targetGain = shouldDuckOutbound ? 0 : 1;
+          const tc = shouldDuckOutbound ? 0.008 : 0.04;
+          this.screenAudioGainNode.gain.setTargetAtTime(targetGain, ctx.currentTime, tc);
+        }
       }
 
       if (this.myClientId && Boolean(this.speaking.get(this.myClientId)) !== Boolean(localActive)) {
@@ -1111,6 +1244,7 @@ export class VoiceMeshManager {
     const pc = new RTCPeerConnection(this.rtcConfig);
     const polite = String(this.myClientId) < String(peerId);
     const entry = {
+      peerId,
       pc,
       polite,
       makingOffer: false,
@@ -1373,6 +1507,10 @@ export class VoiceMeshManager {
   }
 
   async handleSignal(fromId, signal) {
+    if (signal && typeof signal.screenWatch === 'boolean') {
+      this.setPeerScreenWatching(fromId, signal.screenWatch);
+      return;
+    }
     const entry = this.createPeer(fromId);
 
     // Serialize every signal for this peer so concurrent SDP/ICE messages NEVER race or corrupt signaling state
@@ -1633,6 +1771,11 @@ export class VoiceMeshManager {
     this.peers.delete(peerId);
     this.peerUids.delete(peerId);
     this.speaking.delete(peerId);
+    this.screenWatchers.delete(peerId);
+    this.mutedScreenAudioPeers.delete(peerId);
+    if (this.watchingStreams.delete(peerId)) {
+      this.onWatchingStreamsChange?.(new Set(this.watchingStreams));
+    }
     this.syncRelayCapture();
     this.onSpeakingChange?.(new Map(this.speaking));
     this.emitRemoteVideos();
@@ -1725,8 +1868,8 @@ export class VoiceMeshManager {
   applyScreenSenderParameters() {
     const resolution = this.settings.screenResolution || '1080p';
     const requestedFps = Math.max(15, Math.min(120, Number(this.settings.screenFps) || 30));
-    const peerCount = Math.max(1, this.peers.size);
-    // In larger P2P mesh rooms (4+ peers), cap sender FPS to 30 so encoder CPU & upload stay healthy and voice never stutters
+    const peerCount = Math.max(1, this.screenWatchers.size);
+    // In larger P2P mesh rooms (4+ active viewers), cap sender FPS to 30 so encoder CPU & upload stay healthy and voice never stutters
     const effFps = peerCount >= 4 && requestedFps > 30 ? 30 : requestedFps;
     const singlePeerTarget = getScreenTargetBitrate(resolution, effFps);
     // Realistic multi-peer total upload budget (5.5 Mbps) so home VDSL/Fiber uplinks never bufferbloat or kill voice audio
@@ -1991,9 +2134,34 @@ export class VoiceMeshManager {
       if (!stream) return false;
 
       // Resume AudioContext immediately in case OS screen picker suspended it
-      this.ensureAudioContext();
+      const ctx = this.ensureAudioContext();
 
       this.localScreenStream = stream;
+      this.screenWatchers.clear();
+      this.remoteDuckHoldUntil = 0;
+      this.outboundScreenDucked = false;
+
+      // Route broadcaster's system loopback audio through a Web Audio GainNode so we can instantly
+      // mute outbound loopback audio (in 8ms) whenever ANY remote friend talks -> ZERO echo for everyone!
+      const rawScreenAudio = stream.getAudioTracks()[0] || null;
+      this.outboundScreenAudioTrack = null;
+      if (rawScreenAudio && ctx) {
+        try {
+          const src = ctx.createMediaStreamSource(new MediaStream([rawScreenAudio]));
+          const gain = ctx.createGain();
+          gain.gain.value = 1;
+          const dest = ctx.createMediaStreamDestination();
+          src.connect(gain);
+          gain.connect(dest);
+          this.screenAudioSourceNode = src;
+          this.screenAudioGainNode = gain;
+          this.screenAudioDestNode = dest;
+          this.outboundScreenAudioTrack = dest.stream.getAudioTracks()[0] || null;
+        } catch {
+          this.outboundScreenAudioTrack = null;
+        }
+      }
+
       const videoTrack = stream.getVideoTracks()[0];
       if (videoTrack) {
         if ('contentHint' in videoTrack) {
@@ -2004,14 +2172,9 @@ export class VoiceMeshManager {
         };
       }
 
-      for (const entry of this.peers.values()) {
-        for (const track of stream.getTracks()) {
-          entry.screenSenders.push(entry.pc.addTrack(track, stream));
-        }
-      }
-
+      // Opt-in streaming: do NOT push video/audio to everyone in voice!
+      // Only peers who click "İzle" send { screenWatch: true } and receive the stream.
       this.applySenderBitrates();
-      this.applyScreenSenderParameters();
       this.onLocalScreenChange?.(stream);
       return true;
     } catch (err) {
@@ -2033,6 +2196,21 @@ export class VoiceMeshManager {
         window.BunkerAndroid.stopScreenShare();
       } catch {}
     }
+    try {
+      this.screenAudioSourceNode?.disconnect();
+      this.screenAudioGainNode?.disconnect();
+    } catch {}
+    this.screenAudioSourceNode = null;
+    this.screenAudioGainNode = null;
+    this.screenAudioDestNode = null;
+    if (this.outboundScreenAudioTrack) {
+      try {
+        this.outboundScreenAudioTrack.stop();
+      } catch {}
+      this.outboundScreenAudioTrack = null;
+    }
+    this.screenWatchers.clear();
+    this.outboundScreenDucked = false;
     for (const entry of this.peers.values()) {
       for (const sender of entry.screenSenders) {
         try {

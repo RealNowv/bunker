@@ -12,6 +12,9 @@ import {
   Maximize2,
   Minimize2,
   Volume2,
+  VolumeX,
+  Play,
+  X,
   Music2,
   Radio,
   UserX,
@@ -93,9 +96,14 @@ export default function VoiceStage({
   localCameraStream,
   remoteScreens,
   remoteCameras,
+  watchingStreams,
+  mutedScreenAudioPeers,
   peerVolumes,
-  screenSettings = { resolution: '1080p', fps: 60, audio: true },
+  screenSettings = { resolution: '1080p', fps: 30, audio: true },
   onUpdateScreenSettings,
+  onWatchStream,
+  onStopWatchingStream,
+  onToggleStreamAudioMute,
   onJoinVoice,
   onLeaveVoice,
   onToggleMute,
@@ -129,6 +137,7 @@ export default function VoiceStage({
     });
   }
   for (const [peerId, stream] of remoteScreens.entries()) {
+    if (watchingStreams && !watchingStreams.has(peerId)) continue;
     const peer = participants.find((p) => p.clientId === peerId);
     allStreams.push({
       key: peerId,
@@ -137,6 +146,10 @@ export default function VoiceStage({
       isLocal: false,
     });
   }
+
+  const unwatchedLivePeers = participants.filter(
+    (m) => m.clientId !== myClientId && (m.screenSharing || m.screenStreamId) && !watchingStreams?.has(m.clientId)
+  );
 
   useEffect(() => {
     if (allStreams.length === 0) {
@@ -184,6 +197,9 @@ export default function VoiceStage({
   };
 
   const focusedStream = allStreams.find((s) => s.key === focusedStreamKey) || null;
+  const focusedStreamAudioMuted = Boolean(
+    focusedStream && !focusedStream.isLocal && mutedScreenAudioPeers?.has(focusedStream.key)
+  );
   const statsBadgeLabel =
     streamStats && (streamStats.height || streamStats.frameRate)
       ? `${streamStats.height ? `${streamStats.height}p` : ''}${streamStats.height && streamStats.frameRate ? ' · ' : ''}${streamStats.frameRate ? `${streamStats.frameRate} FPS` : ''}`
@@ -237,6 +253,30 @@ export default function VoiceStage({
       )}
 
       <div className="stage-content scroller">
+        {unwatchedLivePeers.length > 0 && (
+          <div className="live-watch-banner-stack">
+            {unwatchedLivePeers.map((streamer) => (
+              <div key={streamer.clientId} className="live-watch-banner">
+                <span className="live-pill" style={{ marginInlineStart: 0 }}>CANLI</span>
+                <span className="live-watch-banner-text">
+                  <strong>{streamer.displayName}</strong> ekran paylaşıyor
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-success live-watch-btn"
+                  onClick={() => {
+                    onWatchStream?.(streamer.clientId);
+                    setFocusedStreamKey(streamer.clientId);
+                  }}
+                >
+                  <Play size={13} aria-hidden="true" />
+                  İzle
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
         {focusedStream && (
           <div
             ref={spotlightRef}
@@ -274,7 +314,7 @@ export default function VoiceStage({
                     </button>
                   ))}
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 {focusedStream.isLocal && !inExpandedMode && (
                   <button
                     type="button"
@@ -289,6 +329,30 @@ export default function VoiceStage({
                     <SlidersHorizontal size={14} aria-hidden="true" />
                     Kalite
                   </button>
+                )}
+                {!focusedStream.isLocal && (
+                  <>
+                    <button
+                      type="button"
+                      className={`btn ${focusedStreamAudioMuted ? 'btn-danger' : 'btn-secondary'}`}
+                      style={{ padding: '6px 10px', fontSize: '0.8rem' }}
+                      onClick={() => onToggleStreamAudioMute?.(focusedStream.key)}
+                      title={focusedStreamAudioMuted ? 'Yayın sesini aç' : 'Sadece yayın sesini kapat (konuşma sesi açık kalır)'}
+                    >
+                      {focusedStreamAudioMuted ? <VolumeX size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
+                      {focusedStreamAudioMuted ? 'Yayın Sesi Kapalı' : 'Yayın Sesi'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      style={{ padding: '6px 10px', fontSize: '0.8rem' }}
+                      onClick={() => onStopWatchingStream?.(focusedStream.key)}
+                      title="Yayını izlemeyi bırak"
+                    >
+                      <X size={14} aria-hidden="true" />
+                      İzlemeyi Bırak
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -312,6 +376,8 @@ export default function VoiceStage({
             const vol = peerVolumes.get(member.clientId) ?? 1;
             const volPct = Math.round(vol * 100);
             const camStream = isSelf ? localCameraStream : remoteCameras?.get(member.clientId) || null;
+            const isLiveStreaming = Boolean(member.screenSharing || member.screenStreamId);
+            const isWatchingThis = Boolean(watchingStreams?.has(member.clientId));
 
             return (
               <div
@@ -356,11 +422,29 @@ export default function VoiceStage({
                     {member.displayName} {isSelf ? '(Sen)' : ''}
                   </span>
                   {member.serverMuted && <span className="muted-badge">SUSTURULDU</span>}
-                  {member.screenSharing && <span className="live-pill">YAYIN</span>}
+                  {isLiveStreaming && <span className="live-pill">YAYIN</span>}
                 </div>
 
                 {!isSelf ? (
                   <>
+                    {isLiveStreaming && (
+                      <button
+                        type="button"
+                        className={`btn ${isWatchingThis ? 'btn-danger' : 'btn-success'}`}
+                        style={{ width: '100%', padding: '6px 10px', fontSize: '0.78rem', justifyContent: 'center' }}
+                        onClick={() => {
+                          if (isWatchingThis) {
+                            onStopWatchingStream?.(member.clientId);
+                          } else {
+                            onWatchStream?.(member.clientId);
+                            setFocusedStreamKey(member.clientId);
+                          }
+                        }}
+                      >
+                        {isWatchingThis ? <X size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}
+                        {isWatchingThis ? 'İzlemeyi Bırak' : 'Yayını İzle'}
+                      </button>
+                    )}
                     <label className="volume-control">
                       <Volume2 size={14} aria-hidden="true" />
                       <input

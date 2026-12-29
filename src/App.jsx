@@ -491,6 +491,8 @@ export default function App() {
   const [localCameraStream, setLocalCameraStream] = useState(null);
   const [remoteScreens, setRemoteScreens] = useState(() => new Map());
   const [remoteCameras, setRemoteCameras] = useState(() => new Map());
+  const [watchingStreams, setWatchingStreams] = useState(() => new Set());
+  const [mutedScreenAudioPeers, setMutedScreenAudioPeers] = useState(() => new Set());
   const [peerVolumes, setPeerVolumes] = useState(() => new Map());
 
   // Mini-game live state
@@ -1384,6 +1386,7 @@ export default function App() {
           );
         }
       },
+      onWatchingStreamsChange: (set) => setWatchingStreams(set),
       onStatusMessage: (msg) => pushToast(msg),
     });
     mesh.applyVoiceSettings(voiceSettings);
@@ -4277,7 +4280,28 @@ export default function App() {
                                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                     {m.displayName}
                                   </span>
-                                  {m.screenSharing && <span className="live-pill">CANLI</span>}
+                                  {m.screenSharing &&
+                                    (activeVoiceChannelId === ch.id && m.clientId !== myClientId ? (
+                                      <button
+                                        type="button"
+                                        className={`sidebar-watch-btn ${watchingStreams.has(m.clientId) ? 'watching' : ''}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          if (watchingStreams.has(m.clientId)) {
+                                            meshRef.current?.stopWatchingPeerScreen(m.clientId);
+                                          } else {
+                                            meshRef.current?.watchPeerScreen(m.clientId);
+                                            setMainView('voice');
+                                            setMobileMenuOpen(false);
+                                          }
+                                        }}
+                                        title={watchingStreams.has(m.clientId) ? 'İzlemeyi bırak' : `${m.displayName} yayınını izle`}
+                                      >
+                                        {watchingStreams.has(m.clientId) ? 'İZLENİYOR' : 'CANLI · İZLE'}
+                                      </button>
+                                    ) : (
+                                      <span className="live-pill">CANLI</span>
+                                    ))}
                                 </div>
                               );
                             })}
@@ -4854,7 +4878,28 @@ export default function App() {
             localCameraStream={localCameraStream}
             remoteScreens={remoteScreens}
             remoteCameras={remoteCameras}
+            watchingStreams={watchingStreams}
+            mutedScreenAudioPeers={mutedScreenAudioPeers}
             peerVolumes={peerVolumes}
+            onWatchStream={(peerId) => meshRef.current?.watchPeerScreen(peerId)}
+            onStopWatchingStream={(peerId) => {
+              meshRef.current?.stopWatchingPeerScreen(peerId);
+              setMutedScreenAudioPeers((prev) => {
+                if (!prev.has(peerId)) return prev;
+                const next = new Set(prev);
+                next.delete(peerId);
+                return next;
+              });
+            }}
+            onToggleStreamAudioMute={(peerId) => {
+              const isMuted = meshRef.current?.togglePeerScreenAudioMuted(peerId);
+              setMutedScreenAudioPeers((prev) => {
+                const next = new Set(prev);
+                if (isMuted) next.add(peerId);
+                else next.delete(peerId);
+                return next;
+              });
+            }}
             onJoinVoice={handleJoinVoice}
             onLeaveVoice={handleLeaveVoice}
             onToggleMute={handleToggleMute}
