@@ -65,7 +65,7 @@ export const DEFAULT_VOICE_SETTINGS = {
   voiceSfx: 'police_radio',
   voiceSfxVolume: 40, // 0..100 (%)
   screenResolution: '1080p', // '720p' | '1080p' | '1440p'
-  screenFps: 60, // 30 | 60 | 120
+  screenFps: 30, // 30 | 60 | 120
   screenAudio: true,
 };
 
@@ -118,22 +118,22 @@ export const SCREEN_RESOLUTION_PRESETS = {
   '1440p': { width: 2560, height: 1440, label: '1440p' },
 };
 
-function getScreenTargetBitrate(resolution = '1080p', fps = 60) {
-  const f = Number(fps) || 60;
+function getScreenTargetBitrate(resolution = '1080p', fps = 30) {
+  const f = Number(fps) || 30;
   if (resolution === '720p') {
-    if (f >= 120) return 6_000_000;
-    if (f >= 60) return 4_000_000;
-    return 2_500_000;
+    if (f >= 120) return 4_200_000;
+    if (f >= 60) return 3_200_000;
+    return 2_200_000;
   }
   if (resolution === '1440p') {
-    if (f >= 120) return 16_000_000;
-    if (f >= 60) return 12_000_000;
-    return 7_000_000;
+    if (f >= 120) return 9_000_000;
+    if (f >= 60) return 7_000_000;
+    return 4_800_000;
   }
   // 1080p default
-  if (f >= 120) return 12_000_000;
-  if (f >= 60) return 8_000_000;
-  return 4_500_000;
+  if (f >= 120) return 6_500_000;
+  if (f >= 60) return 4_800_000;
+  return 3_200_000;
 }
 
 const QUALITY_BITRATES = {
@@ -366,10 +366,25 @@ export class VoiceMeshManager {
     }
   }
 
+  isScreenAudioTrack(peerId, tObj) {
+    if (!tObj) return false;
+    const roles = this.peerStreamRoles.get(peerId);
+    if (roles?.screenStreamId && tObj.streamId) {
+      return tObj.streamId === roles.screenStreamId;
+    }
+    return Boolean(tObj.isExtraAudioTrack);
+  }
+
   syncRemoteTrackOutput(peerId, tObj) {
     if (!tObj) return;
     const peerVol = this.peerVolumes.get(peerId) ?? 1;
-    const effectiveGain = this.deafened ? 0 : Math.max(0, Math.min(4, peerVol * this.getEffectiveOutputGain()));
+    const isScreenAudio = this.isScreenAudioTrack(peerId, tObj);
+    // When local user is speaking, duck ONLY the broadcaster's screen-share loopback audio
+    // so viewers never hear their own voice echoed back while keeping all voice tracks at 100%!
+    const duckFactor = isScreenAudio && this.localScreenAudioDucking ? 0.04 : 1;
+    const effectiveGain = this.deafened
+      ? 0
+      : Math.max(0, Math.min(4, peerVol * this.getEffectiveOutputGain() * duckFactor));
     const useBoost = effectiveGain > 1.001 && Boolean(tObj.gainNode && this.audioCtx && this.masterOutputGain);
 
     if (useBoost) {
@@ -386,6 +401,16 @@ export class VoiceMeshManager {
         tObj.audioEl.volume = Math.max(0, Math.min(1, effectiveGain));
         if (tObj.audioEl.paused) {
           tObj.audioEl.play().catch(() => {});
+        }
+      }
+    }
+  }
+
+  syncScreenAudioTracksOnly() {
+    for (const [peerId, entry] of this.peers.entries()) {
+      for (const tObj of entry.audioTracks?.values() || []) {
+        if (this.isScreenAudioTrack(peerId, tObj)) {
+          this.syncRemoteTrackOutput(peerId, tObj);
         }
       }
     }
@@ -768,13 +793,16 @@ export class VoiceMeshManager {
           params.encodings = [{}];
         }
         params.encodings[0].maxBitrate = maxBitrate;
-        if ('priority' in params.encodings[0]) {
-          params.encodings[0].priority = 'high';
-        }
-        if ('networkPriority' in params.encodings[0]) {
-          params.encodings[0].networkPriority = 'high';
-        }
-        sender.setParameters(params).catch(() => {});
+        params.encodings[0].priority = 'high';
+        params.encodings[0].networkPriority = 'high';
+        sender.setParameters(params).catch(() => {
+          try {
+            const fallback = sender.getParameters();
+            if (!fallback.encodings || fallback.encodings.length === 0) fallback.encodings = [{}];
+            fallback.encodings[0].maxBitrate = maxBitrate;
+            sender.setParameters(fallback).catch(() => {});
+          } catch {}
+        });
       } catch {}
     }
   }
@@ -1025,6 +1053,16 @@ export class VoiceMeshManager {
         }
       }
 
+      // Duck remote screen-share loopback audio while local user is speaking (+550ms echo tail)
+      if (localActive) {
+        this.localDuckUntil = nowMs + 550;
+      }
+      const shouldDuckScreen = nowMs < (this.localDuckUntil || 0);
+      if (Boolean(this.localScreenAudioDucking) !== shouldDuckScreen) {
+        this.localScreenAudioDucking = shouldDuckScreen;
+        this.syncScreenAudioTracksOnly();
+      }
+
       if (this.myClientId && Boolean(this.speaking.get(this.myClientId)) !== Boolean(localActive)) {
         this.speaking.set(this.myClientId, Boolean(localActive));
         changed = true;
@@ -1035,6 +1073,7 @@ export class VoiceMeshManager {
           let heardNow = false;
           if (!this.deafened && entry.audioTracks) {
             for (const tObj of entry.audioTracks.values()) {
+              if (this.isScreenAudioTrack(peerId, tObj)) continue;
               if (tObj.analyser && rmsToDb(measureRms(tObj.analyser)) > -44) {
                 heardNow = true;
                 break;
@@ -1134,7 +1173,7 @@ export class VoiceMeshManager {
     pc.ontrack = (event) => {
       const { track, streams } = event;
       if (track.kind === 'audio') {
-        this.addRemoteAudioTrack(peerId, entry, track);
+        this.addRemoteAudioTrack(peerId, entry, track, streams[0]?.id || null);
       } else if (track.kind === 'video') {
         const streamKey = streams[0]?.id || track.id;
         // Keep video stream video-only; all audio tracks play cleanly through isolated Web Audio nodes
@@ -1246,9 +1285,10 @@ export class VoiceMeshManager {
   }
 
   // Dedicated, isolated audio pipeline per remote audio track (voice track and screen-audio track NEVER interfere!)
-  addRemoteAudioTrack(peerId, entry, track) {
+  addRemoteAudioTrack(peerId, entry, track, streamId = null) {
     if (!track || entry.audioTracks.has(track.id)) return;
 
+    const isExtraAudioTrack = entry.audioTracks.size > 0;
     const singleStream = new MediaStream([track]);
     const audioEl = document.createElement('audio');
     audioEl.autoplay = true;
@@ -1266,6 +1306,8 @@ export class VoiceMeshManager {
 
     const trackEntry = {
       stream: singleStream,
+      streamId,
+      isExtraAudioTrack,
       audioEl,
       sourceNode: null,
       gainNode: null,
@@ -1682,35 +1724,64 @@ export class VoiceMeshManager {
 
   applyScreenSenderParameters() {
     const resolution = this.settings.screenResolution || '1080p';
-    const fps = Math.max(15, Math.min(120, Number(this.settings.screenFps) || 60));
-    const singlePeerTarget = getScreenTargetBitrate(resolution, fps);
-    // Scale video bitrate across mesh peers so P2P screen share NEVER saturates upload and kills voice audio!
+    const requestedFps = Math.max(15, Math.min(120, Number(this.settings.screenFps) || 30));
     const peerCount = Math.max(1, this.peers.size);
-    const totalMeshVideoBudget = peerCount <= 1 ? singlePeerTarget : 12_000_000;
+    // In larger P2P mesh rooms (4+ peers), cap sender FPS to 30 so encoder CPU & upload stay healthy and voice never stutters
+    const effFps = peerCount >= 4 && requestedFps > 30 ? 30 : requestedFps;
+    const singlePeerTarget = getScreenTargetBitrate(resolution, effFps);
+    // Realistic multi-peer total upload budget (5.5 Mbps) so home VDSL/Fiber uplinks never bufferbloat or kill voice audio
+    const totalMeshVideoBudget = peerCount <= 1 ? singlePeerTarget : 5_500_000;
     const perPeerBitrate = Math.max(
-      1_200_000,
+      700_000,
       Math.min(singlePeerTarget, Math.floor(totalMeshVideoBudget / peerCount))
     );
 
     for (const entry of this.peers.values()) {
       for (const sender of entry.screenSenders) {
-        if (!sender || sender.track?.kind !== 'video' || typeof sender.getParameters !== 'function') continue;
+        if (!sender || typeof sender.getParameters !== 'function') continue;
+
+        if (sender.track?.kind === 'audio') {
+          try {
+            const aParams = sender.getParameters();
+            if (!aParams.encodings || aParams.encodings.length === 0) aParams.encodings = [{}];
+            aParams.encodings[0].maxBitrate = 96_000;
+            aParams.encodings[0].priority = 'medium';
+            aParams.encodings[0].networkPriority = 'medium';
+            sender.setParameters(aParams).catch(() => {
+              try {
+                const fb = sender.getParameters();
+                if (!fb.encodings || fb.encodings.length === 0) fb.encodings = [{}];
+                fb.encodings[0].maxBitrate = 96_000;
+                sender.setParameters(fb).catch(() => {});
+              } catch {}
+            });
+          } catch {}
+          continue;
+        }
+
+        if (sender.track?.kind !== 'video') continue;
         try {
           const params = sender.getParameters();
           if (!params.encodings || params.encodings.length === 0) {
             params.encodings = [{}];
           }
           params.encodings[0].maxBitrate = perPeerBitrate;
-          params.encodings[0].maxFramerate = fps;
-          // Video MUST stay lower priority than voice audio so speech packets never stutter or drop
-          if ('priority' in params.encodings[0]) {
-            params.encodings[0].priority = 'low';
-          }
-          if ('networkPriority' in params.encodings[0]) {
-            params.encodings[0].networkPriority = 'low';
-          }
-          params.degradationPreference = fps >= 60 ? 'maintain-framerate' : 'balanced';
-          sender.setParameters(params).catch(() => {});
+          params.encodings[0].maxFramerate = effFps;
+          // Video MUST stay strictly lower priority than voice audio so speech packets never stutter or drop
+          params.encodings[0].priority = 'low';
+          params.encodings[0].networkPriority = 'low';
+          // Preserve sharpness ('maintain-resolution' at 30fps, 'balanced' at 60fps+) instead of crushing to 240p
+          params.degradationPreference = effFps <= 30 ? 'maintain-resolution' : 'balanced';
+          sender.setParameters(params).catch(() => {
+            try {
+              const fb = sender.getParameters();
+              if (!fb.encodings || fb.encodings.length === 0) fb.encodings = [{}];
+              fb.encodings[0].maxBitrate = perPeerBitrate;
+              fb.encodings[0].maxFramerate = effFps;
+              fb.degradationPreference = effFps <= 30 ? 'maintain-resolution' : 'balanced';
+              sender.setParameters(fb).catch(() => {});
+            } catch {}
+          });
         } catch {}
       }
     }
@@ -1884,8 +1955,12 @@ export class VoiceMeshManager {
                 frameRate: { ideal: fps, max: fps },
                 cursor: 'always',
               },
+              selfBrowserSurface: 'exclude',
+              systemAudio: shareAudio ? 'include' : 'exclude',
               audio: shareAudio
                 ? {
+                    suppressLocalAudioPlayback: true,
+                    restrictOwnAudio: true,
                     echoCancellation: false,
                     noiseSuppression: false,
                     autoGainControl: false,
