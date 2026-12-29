@@ -2632,74 +2632,105 @@ export function ProfileModal({
                   </div>
                 )}
 
-                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                  {desktopUpdate?.state === 'ready' && (
-                    <button
-                      type="button"
-                      className="btn btn-success"
-                      onClick={() => window.bunkerDesktop?.installDesktopUpdate?.()}
-                    >
-                      <RefreshCw size={15} aria-hidden="true" />
-                      Yeniden Başlat &amp; Güncelle (Otomatik)
-                    </button>
-                  )}
+                {desktopUpdate?.state === 'error' && (
+                  <div style={{ fontSize: '0.8rem', color: '#fca5a5', fontWeight: 600 }}>
+                    ⚠️ Otomatik indirme hatası: {desktopUpdate.message || 'İndirilemedi.'} Aşağıdan direkt indirebilirsin.
+                  </div>
+                )}
 
-                  {updateAvailable && (
-                    <button
-                      type="button"
-                      className="btn btn-success"
-                      onClick={() => onApplyUpdate?.()}
-                    >
-                      <RefreshCw size={15} aria-hidden="true" />
-                      Şimdi Güncelle ve Yenile
-                    </button>
-                  )}
+                {(() => {
+                  const isDesk =
+                    typeof window !== 'undefined' &&
+                    (Boolean(window.bunkerDesktop?.isDesktop) || navigator.userAgent.includes('BunkerDesktop'));
+                  const curBuild = Number(window.bunkerDesktop?.desktopBuild || 1);
+                  const remBuild = Number(versionInfo?.desktopBuild || 0);
+                  const deskBehind = isDesk && remBuild > curBuild;
+                  return (
+                    <>
+                      {deskBehind && desktopUpdate?.state !== 'ready' && desktopUpdate?.state !== 'downloading' && (
+                        <div style={{ fontSize: '0.8rem', color: 'var(--accent-yellow)', fontWeight: 600 }}>
+                          🆕 Yeni masaüstü sürümü hazır: Build #{remBuild} (sendeki: Build #{curBuild})
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        {desktopUpdate?.state === 'ready' && (
+                          <button
+                            type="button"
+                            className="btn btn-success"
+                            onClick={() => window.bunkerDesktop?.installDesktopUpdate?.()}
+                          >
+                            <RefreshCw size={15} aria-hidden="true" />
+                            Yeniden Başlat &amp; Güncelle (Otomatik)
+                          </button>
+                        )}
 
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={checkingUpdate || desktopUpdate?.state === 'downloading'}
-                    onClick={async () => {
-                      setCheckingUpdate(true);
-                      setUpdateCheckMsg('');
-                      try {
-                        const [res, deskRes] = await Promise.all([
-                          onCheckForUpdates?.(),
-                          window.bunkerDesktop?.checkDesktopUpdate?.().catch(() => null),
-                        ]);
-                        if (deskRes?.state === 'ready') {
-                          setUpdateCheckMsg('🚀 Yeni masaüstü sürümü indi! "Yeniden Başlat & Güncelle" butonuna bas.');
-                        } else if (deskRes?.state === 'downloading') {
-                          setUpdateCheckMsg('⬇️ Yeni masaüstü sürümü indiriliyor...');
-                        } else if (!res?.ok) {
-                          setUpdateCheckMsg('Sunucuya ulaşılamadı, biraz sonra tekrar dene.');
-                        } else if (res.hasUpdate) {
-                          setUpdateCheckMsg('✨ Yeni bir web güncellemesi bulundu! "Şimdi Güncelle ve Yenile" butonuna bas.');
-                        } else {
-                          setUpdateCheckMsg('✓ Zaten en güncel Bunker sürümünü kullanıyorsun.');
-                        }
-                      } finally {
-                        setCheckingUpdate(false);
-                      }
-                    }}
-                  >
-                    <RefreshCw size={15} aria-hidden="true" />
-                    {checkingUpdate ? 'Denetleniyor...' : 'Güncellemeleri Denetle'}
-                  </button>
+                        {updateAvailable && (
+                          <button
+                            type="button"
+                            className="btn btn-success"
+                            onClick={() => onApplyUpdate?.()}
+                          >
+                            <RefreshCw size={15} aria-hidden="true" />
+                            Şimdi Güncelle ve Yenile
+                          </button>
+                        )}
 
-                  {versionInfo?.desktopDownloadUrl && !window.bunkerDesktop?.supportsAutoUpdate && (
-                    <a
-                      href={versionInfo.desktopDownloadUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn btn-secondary"
-                      style={{ textDecoration: 'none' }}
-                    >
-                      <Download size={15} aria-hidden="true" />
-                      Bunker-v{versionInfo.desktopVersion || '1.1'}.exe İndir
-                    </a>
-                  )}
-                </div>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={checkingUpdate || desktopUpdate?.state === 'downloading'}
+                          onClick={async () => {
+                            setCheckingUpdate(true);
+                            setUpdateCheckMsg('');
+                            try {
+                              const [res, deskRes] = await Promise.all([
+                                onCheckForUpdates?.(),
+                                window.bunkerDesktop?.checkDesktopUpdate?.().catch(() => null),
+                              ]);
+                              if (deskRes?.state === 'ready') {
+                                setUpdateCheckMsg('🚀 Yeni masaüstü sürümü indi! "Yeniden Başlat & Güncelle" butonuna bas.');
+                              } else if (deskRes?.state === 'downloading') {
+                                setUpdateCheckMsg('⬇️ Yeni masaüstü sürümü indiriliyor...');
+                              } else if (deskRes?.state === 'error') {
+                                setUpdateCheckMsg(`⚠️ Otomatik indirme başarısız (${deskRes.message || 'hata'}). Sağdaki indir butonunu kullanabilirsin.`);
+                              } else if (deskRes?.state === 'available-manual' || deskBehind) {
+                                setUpdateCheckMsg(`🆕 Yeni masaüstü sürümü (Build #${remBuild}) hazır — indirip kurabilirsin.`);
+                              } else if (!res?.ok) {
+                                setUpdateCheckMsg('Sunucuya ulaşılamadı, biraz sonra tekrar dene.');
+                              } else if (res.hasUpdate) {
+                                setUpdateCheckMsg('✨ Yeni bir web güncellemesi bulundu! "Şimdi Güncelle ve Yenile" butonuna bas.');
+                              } else {
+                                setUpdateCheckMsg('✓ Zaten en güncel Bunker sürümünü kullanıyorsun.');
+                              }
+                            } finally {
+                              setCheckingUpdate(false);
+                            }
+                          }}
+                        >
+                          <RefreshCw size={15} aria-hidden="true" />
+                          {checkingUpdate ? 'Denetleniyor...' : 'Güncellemeleri Denetle'}
+                        </button>
+
+                        {versionInfo?.desktopDownloadUrl &&
+                          (!window.bunkerDesktop?.supportsAutoUpdate ||
+                            deskBehind ||
+                            desktopUpdate?.state === 'error' ||
+                            desktopUpdate?.state === 'available-manual') && (
+                            <a
+                              href={versionInfo.desktopDownloadUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="btn btn-secondary"
+                              style={{ textDecoration: 'none' }}
+                            >
+                              <Download size={15} aria-hidden="true" />
+                              Bunker-v{versionInfo.desktopVersion || '1.1'}.exe İndir (Build #{remBuild || 4})
+                            </a>
+                          )}
+                      </div>
+                    </>
+                  );
+                })()}
 
                 {updateCheckMsg && (
                   <div style={{ fontSize: '0.8rem', color: 'var(--accent-brand)', fontWeight: 600 }}>
