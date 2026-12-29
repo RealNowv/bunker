@@ -44,6 +44,13 @@ export const BUNKER_THEMES = [
     swatches: ['#150b2e', '#24124a', '#e879f9', '#7c3aed'],
     themeColor: '#150b2e',
   },
+  {
+    id: 'blood_orange_neon',
+    name: 'Kan Kırmızısı Neon',
+    subtitle: 'Koyu Kızıl-Turuncu Geçiş & Kusursuz Neon Parlama',
+    swatches: ['#0d0507', '#270e07', '#ff2e4c', '#ff7a18'],
+    themeColor: '#0d0507',
+  },
 ];
 
 const VALID_THEME_IDS = new Set(BUNKER_THEMES.map((t) => t.id));

@@ -258,6 +258,47 @@
     --pane-radius: 0px;
     --pane-border: transparent;
   }
+
+  /* 7. Kan Kırmızısı Neon (Koyu Kızıl-Turuncu Geçiş & Yumuşak Kenarlar) */
+  :root[data-theme='blood_orange_neon'] {
+    --bg-shell: #0c0406;
+    --bg-rail: #0d0507;
+    --bg-sidebar: #16070a;
+    --bg-main: #140608;
+    --bg-elevated: #220a0d;
+    --bg-surface: #2d0d11;
+    --bg-surface-hover: #3a1116;
+    --bg-input: #100507;
+    --bg-stage: #0d0507;
+
+    --text-primary: #fff5f6;
+    --text-secondary: #f5d5da;
+    --text-muted: #b88a92;
+    --border-subtle: rgba(255, 90, 105, 0.045);
+    --border-strong: rgba(255, 90, 105, 0.11);
+
+    --accent-brand: #ff3b4e;
+    --accent-brand-hover: #ff5b2e;
+    --accent-brand-fg: #ffffff;
+    --accent-brand-soft: rgba(255, 59, 78, 0.20);
+    --accent-brand-text: #ff9aa6;
+
+    --accent-green: #4ade80;
+    --accent-green-hover: #22c55e;
+    --accent-green-fg: #052e16;
+    --accent-green-glow: rgba(74, 222, 128, 0.42);
+    --accent-yellow: #ff9f1c;
+    --accent-red: #ff2e4c;
+    --accent-red-hover: #e11d48;
+
+    --scrollbar-thumb: rgba(255, 75, 65, 0.45);
+    --scrollbar-track: #0d0507;
+
+    --shell-gap: 0px;
+    --shell-pad: 0px;
+    --pane-radius: 0px;
+    --pane-border: transparent;
+  }
 }
 
 @layer reset {
@@ -1453,6 +1494,37 @@
     background:
       linear-gradient(180deg, rgba(232, 121, 249, 0.09) 0%, rgba(124, 58, 237, 0.12) 100%),
       var(--bg-sidebar);
+  }
+
+  /* Kan Kırmızısı Neon — kusursuz, çizgisiz kızıl-turuncu geçiş */
+  :root[data-theme='blood_orange_neon'] .main-area {
+    background:
+      radial-gradient(circle at 12% 88%, rgba(255, 46, 76, 0.18), transparent 46%),
+      radial-gradient(circle at 88% 12%, rgba(255, 122, 24, 0.18), transparent 48%),
+      linear-gradient(135deg, #0e0507 0%, #1b080c 54%, #250e07 100%);
+    border-color: transparent;
+  }
+
+  :root[data-theme='blood_orange_neon'] .server-rail {
+    background: linear-gradient(180deg, #0d0507 0%, #140609 100%);
+    border-color: transparent;
+    border-inline-end: none;
+  }
+
+  :root[data-theme='blood_orange_neon'] .channel-sidebar,
+  :root[data-theme='blood_orange_neon'] .members-panel {
+    background:
+      linear-gradient(180deg, rgba(255, 46, 76, 0.06) 0%, rgba(255, 122, 24, 0.07) 100%),
+      var(--bg-sidebar);
+    border-color: transparent;
+    border-inline-start: none;
+    border-inline-end: none;
+  }
+
+  :root[data-theme='blood_orange_neon'] .app-shell.desktop-mode .server-rail,
+  :root[data-theme='blood_orange_neon'] .app-shell.desktop-mode .channel-sidebar,
+  :root[data-theme='blood_orange_neon'] .app-shell.desktop-mode .main-area {
+    border-color: rgba(255, 90, 105, 0.04);
   }
 
   .composer-form {
