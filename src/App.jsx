@@ -323,6 +323,7 @@ export default function App() {
   const [addFriendInput, setAddFriendInput] = useState('');
   const [addFriendBusy, setAddFriendBusy] = useState(false);
   const [activeDmUserId, setActiveDmUserId] = useState(null);
+  const [unreadDmSenders, setUnreadDmSenders] = useState(() => new Map()); // senderId -> unread count
 
   // Navigation & Modals
   const [mainView, setMainView] = useState('chat'); // 'chat' | 'voice' | 'games'
@@ -851,6 +852,13 @@ export default function App() {
           if (!deafenedRef.current) playSoundEffect('ping', 0.35);
           const viewingThisDm = dmModeRef.current && activeDmUserIdRef.current === row?.sender_id;
           if (!viewingThisDm) {
+            if (row?.sender_id) {
+              setUnreadDmSenders((prev) => {
+                const next = new Map(prev);
+                next.set(row.sender_id, (next.get(row.sender_id) || 0) + 1);
+                return next;
+              });
+            }
             pushToast(`💬 ${row?.sender_name || 'Yeni'} özel mesaj gönderdi`);
           }
           const isBg = typeof document !== 'undefined' && (document.hidden || !document.hasFocus());
@@ -879,6 +887,17 @@ export default function App() {
 
   const dmModeRef = useRef(dmMode);
   dmModeRef.current = dmMode;
+
+  useEffect(() => {
+    if (dmMode && activeDmUserId) {
+      setUnreadDmSenders((prev) => {
+        if (!prev.has(activeDmUserId)) return prev;
+        const next = new Map(prev);
+        next.delete(activeDmUserId);
+        return next;
+      });
+    }
+  }, [dmMode, activeDmUserId]);
   const activeDmUserIdRef = useRef(activeDmUserId);
   activeDmUserIdRef.current = activeDmUserId;
   const activeTextChannelIdRef = useRef(activeTextChannelId);
@@ -3301,32 +3320,41 @@ export default function App() {
       )}
       {/* 1. Server Rail */}
       <nav className="server-rail" aria-label="Bunker Odaları">
-        <button
-          type="button"
-          className={`rail-btn rail-logo ${dmMode ? 'active' : ''}`}
-          aria-label="Arkadaşlar ve Özel Mesajlar (DM)"
-          title={
-            incomingFriendRequests.length > 0
-              ? `Arkadaşlar & DM (${incomingFriendRequests.length} yeni istek)`
-              : 'Arkadaşlar & Özel Mesajlar (DM)'
-          }
-          onClick={() => {
-            if (!user) {
-              setMainView('chat');
-              return;
-            }
-            setDmMode(true);
-            fetchDmContacts();
-            setMobileMenuOpen(false);
-          }}
-        >
-          {user ? <MessageCircle size={22} aria-hidden="true" /> : 'B'}
-          {user && incomingFriendRequests.length > 0 && (
-            <span className="rail-notif-badge" aria-hidden="true">
-              {incomingFriendRequests.length > 9 ? '9+' : incomingFriendRequests.length}
-            </span>
-          )}
-        </button>
+        {(() => {
+          const unreadDmPeople = unreadDmSenders.size;
+          const totalDmBadge = unreadDmPeople + incomingFriendRequests.length;
+          const dmTitleParts = [];
+          if (unreadDmPeople > 0) dmTitleParts.push(`${unreadDmPeople} kişiden yeni mesaj`);
+          if (incomingFriendRequests.length > 0) dmTitleParts.push(`${incomingFriendRequests.length} yeni istek`);
+          return (
+            <button
+              type="button"
+              className={`rail-btn rail-logo ${dmMode ? 'active' : ''}`}
+              aria-label="Arkadaşlar ve Özel Mesajlar (DM)"
+              title={
+                dmTitleParts.length > 0
+                  ? `Arkadaşlar & DM (${dmTitleParts.join(', ')})`
+                  : 'Arkadaşlar & Özel Mesajlar (DM)'
+              }
+              onClick={() => {
+                if (!user) {
+                  setMainView('chat');
+                  return;
+                }
+                setDmMode(true);
+                fetchDmContacts();
+                setMobileMenuOpen(false);
+              }}
+            >
+              {user ? <MessageCircle size={22} aria-hidden="true" /> : 'B'}
+              {user && totalDmBadge > 0 && (
+                <span className="rail-notif-badge" aria-hidden="true">
+                  {totalDmBadge > 9 ? '9+' : totalDmBadge}
+                </span>
+              )}
+            </button>
+          );
+        })()}
         <div className="rail-divider" aria-hidden="true" />
 
         {rooms.map((r) => {
@@ -3587,11 +3615,13 @@ export default function App() {
                   </p>
                 ) : (
                   <div className="channel-item-wrap">
-                    {dmContacts.map((c) => (
+                    {dmContacts.map((c) => {
+                      const unreadCount = unreadDmSenders.get(c.user_id) || 0;
+                      return (
                       <button
                         key={c.user_id}
                         type="button"
-                        className={`channel-btn ${activeDmUserId === c.user_id ? 'active' : ''}`}
+                        className={`channel-btn ${activeDmUserId === c.user_id ? 'active' : ''} ${unreadCount > 0 ? 'has-unread' : ''}`}
                         onClick={() => {
                           setActiveDmUserId(c.user_id);
                           setMobileMenuOpen(false);
@@ -3637,8 +3667,14 @@ export default function App() {
                           <span className="truncate">{c.display_name}</span>
                           {c.is_admin && <AdminBadgeIcon size={14} />}
                         </span>
+                        {unreadCount > 0 && (
+                          <span className="channel-event-badge" aria-label={`${unreadCount} okunmamış mesaj`}>
+                            {unreadCount > 9 ? '9+' : unreadCount}
+                          </span>
+                        )}
                       </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
