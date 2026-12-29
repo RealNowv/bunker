@@ -461,7 +461,9 @@ export class VoiceMeshManager {
     if (!this.audioCtx) {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (Ctx) {
-        this.audioCtx = new Ctx({ latencyHint: 'interactive' });
+        // Use 'balanced' (~20-30ms) instead of 'interactive' (~3ms) so Windows CPU/GPU spikes
+        // during gaming NEVER cause WASAPI buffer underruns / metallic crackling!
+        this.audioCtx = new Ctx({ latencyHint: 'balanced' });
       }
     }
     if (this.audioCtx && this.audioCtx.state === 'suspended') {
@@ -682,40 +684,27 @@ export class VoiceMeshManager {
       const hp = ctx.createBiquadFilter();
       hp.type = 'highpass';
       hp.frequency.value = this.settings.noiseSuppression ? profile.hpFreq : 10;
-      hp.Q.value = 0.75;
+      hp.Q.value = 0.707;
 
-      // 1b. Low-pass filter (13.5-16.5kHz) attenuates ultrasonic hiss without muffling speech clarity
+      // 1b. Gentle low-pass filter (14-16.5kHz) attenuates ultrasonic hiss without muffling speech
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
       lp.frequency.value = this.settings.noiseSuppression ? profile.lpFreq : 20000;
-      lp.Q.value = 0.7;
+      lp.Q.value = 0.707;
 
-      // 1c. Subtle broadcast EQ: reduce boxy room mud (260Hz) and boost vocal presence (3.2kHz)
-      const deMud = ctx.createBiquadFilter();
-      deMud.type = 'peaking';
-      deMud.frequency.value = 260;
-      deMud.Q.value = 1.2;
-      deMud.gain.value = -1.5;
-
-      const presence = ctx.createBiquadFilter();
-      presence.type = 'peaking';
-      presence.frequency.value = 3200;
-      presence.Q.value = 1.1;
-      presence.gain.value = 2.2;
-
-      // 2. Smooth broadcast voice compressor evens out volume peaks without pumping noise
-      const comp = ctx.createDynamicsCompressor();
-      comp.threshold.value = this.settings.voiceCompressor ? -16 : 0;
-      comp.knee.value = 24;
-      comp.ratio.value = this.settings.voiceCompressor ? 3 : 1;
-      comp.attack.value = 0.004;
-      comp.release.value = 0.12;
-
-      // 3. User Input Volume gain (0..200%)
+      // 2. User Input Volume gain (0..200%) placed BEFORE compressor & limiter so boosting never clips!
       const inGain = ctx.createGain();
       inGain.gain.value = this.getEffectiveInputGain();
 
-      // 4. Analyser sits BEFORE the noise gate so we always measure true mic level & voice band ratio!
+      // 3. Smooth broadcast voice compressor evens out volume peaks without pumping noise
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = this.settings.voiceCompressor ? -18 : -2;
+      comp.knee.value = 24;
+      comp.ratio.value = this.settings.voiceCompressor ? 3.5 : 1;
+      comp.attack.value = 0.005;
+      comp.release.value = 0.14;
+
+      // 4. Analyser sits BEFORE the noise gate so we always measure true mic level & voice band ratio
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 512;
       analyser.smoothingTimeConstant = 0.25;
@@ -724,27 +713,35 @@ export class VoiceMeshManager {
       const gateGain = ctx.createGain();
       gateGain.gain.value = 1;
 
+      // 6. Brickwall safety limiter prevents harsh digital clipping/crackling at 0 dBFS even at 200% gain
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -1.5;
+      limiter.knee.value = 6;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.002;
+      limiter.release.value = 0.06;
+
       const dest = ctx.createMediaStreamDestination();
 
       src.connect(hp);
       hp.connect(lp);
-      lp.connect(deMud);
-      deMud.connect(presence);
-      presence.connect(comp);
-      comp.connect(inGain);
-      inGain.connect(analyser);
+      lp.connect(inGain);
+      inGain.connect(comp);
+      comp.connect(analyser);
       analyser.connect(gateGain);
-      gateGain.connect(dest);
+      gateGain.connect(limiter);
+      limiter.connect(dest);
 
       this.inputSourceNode = src;
       this.highPassNode = hp;
       this.lowPassNode = lp;
-      this.deMudNode = deMud;
-      this.presenceNode = presence;
+      this.deMudNode = null;
+      this.presenceNode = null;
       this.compressorNode = comp;
       this.inputGainNode = inGain;
       this.localAnalyser = analyser;
       this.gateGainNode = gateGain;
+      this.safetyLimiterNode = limiter;
       this.processedDestNode = dest;
       this.gateOpen = true;
       this.gateHoldUntil = 0;
@@ -770,6 +767,7 @@ export class VoiceMeshManager {
       this.inputGainNode?.disconnect();
       this.localAnalyser?.disconnect();
       this.gateGainNode?.disconnect();
+      this.safetyLimiterNode?.disconnect();
     } catch {}
     this.inputSourceNode = null;
     this.highPassNode = null;
@@ -780,6 +778,7 @@ export class VoiceMeshManager {
     this.inputGainNode = null;
     this.localAnalyser = null;
     this.gateGainNode = null;
+    this.safetyLimiterNode = null;
     this.processedDestNode = null;
   }
 
@@ -1142,12 +1141,12 @@ export class VoiceMeshManager {
         }
       }
 
-      // Apply smooth gate gain to outbound mic (blocks background noise when not speaking)
+      // Apply smooth gate gain to outbound mic (blocks background noise without clicking/popping)
       if (this.gateGainNode && ctx) {
         const targetGain = !useAnyGate || localActive ? 1 : 0;
         if (this.gateOpen !== Boolean(targetGain)) {
           this.gateOpen = Boolean(targetGain);
-          const ramp = targetGain ? 0.004 : 0.055;
+          const ramp = targetGain ? 0.012 : 0.08;
           this.gateGainNode.gain.setTargetAtTime(targetGain, ctx.currentTime, ramp);
         }
       }
@@ -1627,7 +1626,7 @@ export class VoiceMeshManager {
     if (!ctx || !sourceNode) return;
 
     try {
-      const processor = ctx.createScriptProcessor(2048, 1, 1);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
       const silent = ctx.createGain();
       silent.gain.value = 0;
 

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, session, desktopCapturer, shell, ipcMain, globalShortcut, clipboard } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, session, desktopCapturer, shell, ipcMain, globalShortcut, clipboard, powerSaveBlocker } = require('electron');
 const { spawn } = require('child_process');
 const http = require('http');
 const https = require('https');
@@ -41,9 +41,11 @@ if (!gotLock) {
   });
 }
 
-// Keep background audio & WebRTC timers running smoothly when minimized to tray
+// Keep background audio & WebRTC timers running smoothly when minimized to tray or occluded by fullscreen games
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,IntensiveWakeUpThrottling');
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 if (process.platform === 'linux') {
@@ -341,7 +343,12 @@ app.on('web-contents-created', (_event, contents) => {
   });
 });
 
+let powerBlockerId = null;
+
 app.whenReady().then(() => {
+  try {
+    powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+  } catch {}
   Menu.setApplicationMenu(null);
   setupMediaPermissions();
   createTray();
@@ -974,7 +981,7 @@ ipcMain.on('bunker:voice-overlay-state', (_event, payload) => {
 // ============================================================
 // Built-in Portable .exe Self-Updater (zero manual downloads!)
 // ============================================================
-const DESKTOP_BUILD = 5;
+const DESKTOP_BUILD = 6;
 let desktopUpdateStatus = { state: 'idle', currentBuild: DESKTOP_BUILD };
 let stagedUpdatePath = null;
 let updateCheckInFlight = false;
@@ -1258,6 +1265,11 @@ app.on('before-quit', () => {
 });
 
 app.on('will-quit', () => {
+  try {
+    if (powerBlockerId !== null && powerSaveBlocker.isStarted(powerBlockerId)) {
+      powerSaveBlocker.stop(powerBlockerId);
+    }
+  } catch {}
   try {
     globalShortcut.unregisterAll();
   } catch {}
