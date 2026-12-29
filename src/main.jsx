@@ -4,18 +4,6 @@ import './styles.css';
 import App from './App.jsx';
 
 if (import.meta.env.PROD) {
-  // Suppress default browser "View Source / Inspect" right-click menu
-  // while keeping custom user context menus and input copy/paste working.
-  document.addEventListener('contextmenu', (e) => {
-    if (e.defaultPrevented) return;
-    const tag = e.target?.tagName?.toLowerCase();
-    const isEditable =
-      tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(e.target?.isContentEditable);
-    if (!isEditable) {
-      e.preventDefault();
-    }
-  });
-
   // Block common View Source / DevTools keyboard shortcuts
   document.addEventListener('keydown', (e) => {
     const key = (e.key || '').toLowerCase();
