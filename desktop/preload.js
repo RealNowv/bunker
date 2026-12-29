@@ -6,7 +6,7 @@ contextBridge.exposeInMainWorld('bunkerDesktop', {
   supportsOverlay: true,
   supportsAutoUpdate: true,
   version: '1.1.0',
-  desktopBuild: 3,
+  desktopBuild: 4,
   setTitleBarColors: (colors) => {
     if (!colors || typeof colors !== 'object') return;
     ipcRenderer.send('bunker:titlebar-colors', {

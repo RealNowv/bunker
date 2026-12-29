@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, session, desktopCapturer, shell, ipcMain, globalShortcut } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, session, desktopCapturer, shell, ipcMain, globalShortcut, clipboard } = require('electron');
 const { spawn } = require('child_process');
 const http = require('http');
 const https = require('https');
@@ -213,6 +213,76 @@ function createWindow() {
     }
     shell.openExternal(url).catch(() => {});
     return { action: 'deny' };
+  });
+
+  // Native right-click context menu (Cut, Copy, Paste, Select All, Copy Image, Copy/Open Link)
+  // Note: Custom in-app context menus call event.preventDefault(), so they continue to work undisturbed.
+  mainWindow.webContents.on('context-menu', (_event, params) => {
+    const template = [];
+    const flags = params.editFlags || {};
+
+    if (params.isEditable) {
+      template.push(
+        { label: 'Geri Al', role: 'undo', enabled: Boolean(flags.canUndo) },
+        { label: 'Yinele', role: 'redo', enabled: Boolean(flags.canRedo) },
+        { type: 'separator' },
+        { label: 'Kes', role: 'cut', enabled: Boolean(flags.canCut) },
+        { label: 'Kopyala', role: 'copy', enabled: Boolean(flags.canCopy) },
+        { label: 'Yapıştır', role: 'paste', enabled: Boolean(flags.canPaste) },
+        { type: 'separator' },
+        { label: 'Tümünü Seç', role: 'selectAll', enabled: Boolean(flags.canSelectAll) }
+      );
+    } else if (params.selectionText && params.selectionText.trim().length > 0) {
+      template.push({ label: 'Kopyala', role: 'copy' });
+    }
+
+    if (params.mediaType === 'image') {
+      if (template.length > 0) template.push({ type: 'separator' });
+      template.push({
+        label: 'Görseli Kopyala',
+        click: () => {
+          try {
+            mainWindow.webContents.copyImageAt(params.x, params.y);
+          } catch {}
+        },
+      });
+      if (params.srcURL) {
+        template.push({
+          label: 'Görsel Bağlantısını Kopyala',
+          click: () => clipboard.writeText(params.srcURL),
+        });
+      }
+    }
+
+    if (params.linkURL) {
+      if (template.length > 0) template.push({ type: 'separator' });
+      template.push(
+        {
+          label: 'Bağlantıyı Kopyala',
+          click: () => clipboard.writeText(params.linkURL),
+        },
+        {
+          label: 'Tarayıcıda Aç',
+          click: () => shell.openExternal(params.linkURL).catch(() => {}),
+        }
+      );
+    }
+
+    if (template.length > 0) {
+      Menu.buildFromTemplate(template).popup({ window: mainWindow });
+    }
+  });
+
+  // Allow F5 / Ctrl+R quick reload inside desktop window
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown') {
+      const isF5 = input.key === 'F5';
+      const isCtrlR = (input.control || input.meta) && !input.alt && input.key.toLowerCase() === 'r';
+      if (isF5 || isCtrlR) {
+        event.preventDefault();
+        mainWindow.webContents.reload();
+      }
+    }
   });
 
   mainWindow.loadURL(BUNKER_URL);
@@ -904,7 +974,7 @@ ipcMain.on('bunker:voice-overlay-state', (_event, payload) => {
 // ============================================================
 // Built-in Portable .exe Self-Updater (zero manual downloads!)
 // ============================================================
-const DESKTOP_BUILD = 3;
+const DESKTOP_BUILD = 4;
 let desktopUpdateStatus = { state: 'idle', currentBuild: DESKTOP_BUILD };
 let stagedUpdatePath = null;
 let updateCheckInFlight = false;
