@@ -418,6 +418,9 @@ export default function App() {
 
   // Chat UX: Reply, Edit, Pin drawer, Search, Typing
   const [chatInput, setChatInput] = useState('');
+  const [mentionQuery, setMentionQuery] = useState(null); // { query, start, end } | null
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [activeEventChannelIds, setActiveEventChannelIds] = useState(() => new Set());
   const [replyingTo, setReplyingTo] = useState(null);
   const [editingMsgId, setEditingMsgId] = useState(null);
   const [editingText, setEditingText] = useState('');
@@ -939,6 +942,21 @@ export default function App() {
     }
   }, [user, activeRoomId]);
 
+  const fetchActiveRoomEvents = useCallback(async (roomIdToFetch) => {
+    if (!roomIdToFetch) {
+      setActiveEventChannelIds(new Set());
+      return;
+    }
+    const { data, error } = await supabase
+      .from('events')
+      .select('channel_id')
+      .eq('room_id', roomIdToFetch)
+      .eq('is_active', true);
+    if (!error && Array.isArray(data)) {
+      setActiveEventChannelIds(new Set(data.map((r) => r.channel_id).filter(Boolean)));
+    }
+  }, []);
+
   useEffect(() => {
     if (!user || !activeRoomId) {
       setChannels([]);
@@ -946,14 +964,30 @@ export default function App() {
       setRoomMembers([]);
       setRoomRoles([]);
       setReactions([]);
+      setActiveEventChannelIds(new Set());
       setServerMuted(false);
       return;
     }
     fetchRoomDetails();
+    fetchActiveRoomEvents(activeRoomId);
 
     const ch = supabase
       .channel(`room-meta-${activeRoomId}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'channels', filter: `room_id=eq.${activeRoomId}` }, () => fetchRoomDetails())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'events', filter: `room_id=eq.${activeRoomId}` }, (payload) => {
+        fetchActiveRoomEvents(activeRoomId);
+        if (payload?.eventType === 'INSERT' && payload.new?.is_active && payload.new.created_by !== user.id) {
+          const chObj = (channelsRef.current || []).find((c) => c.id === payload.new.channel_id);
+          const chLabel = chObj?.name ? `#${chObj.name}` : 'Kanal';
+          if (!deafenedRef.current) playSoundEffect('ping', 0.45);
+          pushToast(`📊 ${chLabel} kanalında yeni etkinlik oylaması başladı!`);
+          showDesktopNotification({
+            title: `📊 Yeni Etkinlik (${chLabel})`,
+            body: payload.new.title || 'Oylamaya katıl!',
+            tag: `bunker-event-${payload.new.id}`,
+          });
+        }
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'game_scores', filter: `room_id=eq.${activeRoomId}` }, () => fetchRoomDetails())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'room_members', filter: `room_id=eq.${activeRoomId}` }, () => {
         fetchRoomDetails();
@@ -2180,9 +2214,103 @@ export default function App() {
     pushToast(`${ch.name} kanalı silindi`);
   }
 
+  // Discord-style @mention autocomplete candidates & helpers
+  const mentionCandidates = useMemo(() => {
+    if (!mentionQuery) return [];
+    const q = (mentionQuery.query || '').toLocaleLowerCase('tr-TR');
+    const items = [];
+
+    const everyoneMatches = !q || 'everyone'.includes(q) || 'herkes'.includes(q);
+    if (everyoneMatches) {
+      items.push({
+        key: '__everyone__',
+        isEveryone: true,
+        displayName: 'everyone',
+        handle: 'everyone',
+        sub: 'Odadaki herkese bildirim gönder',
+        isOnline: true,
+      });
+    }
+
+    const onlineUids = new Set((presence || []).map((p) => p.uid).filter(Boolean));
+    const memberList = (roomMembers || []).map((rm) => {
+      const live = (presence || []).find((p) => p.uid === rm.user_id);
+      const displayName = live?.displayName || rm.display_name || rm.username || 'Oyuncu';
+      const rawUsername = rm.username || '';
+      const handle = rawUsername || displayName.replace(/\s+/g, '');
+      return {
+        key: rm.user_id,
+        uid: rm.user_id,
+        displayName,
+        username: rawUsername,
+        handle,
+        avatarUrl: live?.avatarUrl || rm.avatar_url || null,
+        color: live?.avatarColor || rm.avatar_color || '#5865f2',
+        isOnline: onlineUids.has(rm.user_id),
+      };
+    });
+
+    memberList.sort((a, b) => {
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      return a.displayName.localeCompare(b.displayName, 'tr');
+    });
+
+    for (const m of memberList) {
+      if (
+        !q ||
+        m.displayName.toLocaleLowerCase('tr-TR').includes(q) ||
+        m.username.toLocaleLowerCase('tr-TR').includes(q) ||
+        m.handle.toLocaleLowerCase('tr-TR').includes(q)
+      ) {
+        items.push(m);
+      }
+      if (items.length >= 9) break;
+    }
+    return items;
+  }, [mentionQuery, roomMembers, presence]);
+
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [mentionQuery?.query]);
+
+  function updateMentionFromInput(value, cursorPos) {
+    const pos = typeof cursorPos === 'number' ? cursorPos : value.length;
+    const before = value.slice(0, pos);
+    const m = before.match(/(?:^|\s)@([^\s@]*)$/);
+    if (m) {
+      const query = m[1] || '';
+      const start = pos - query.length - 1; // index of '@'
+      setMentionQuery({ query, start, end: pos });
+    } else {
+      setMentionQuery(null);
+    }
+  }
+
+  function insertMention(candidate) {
+    if (!candidate || !mentionQuery) return;
+    const before = chatInput.slice(0, mentionQuery.start);
+    const after = chatInput.slice(mentionQuery.end);
+    const inserted = `@${candidate.handle} `;
+    const nextVal = `${before}${inserted}${after}`;
+    const nextCursor = before.length + inserted.length;
+    setChatInput(nextVal);
+    setMentionQuery(null);
+    setMentionIndex(0);
+    requestAnimationFrame(() => {
+      const el = chatInputRef.current;
+      if (el) {
+        el.focus();
+        try {
+          el.setSelectionRange(nextCursor, nextCursor);
+        } catch {}
+      }
+    });
+  }
+
   // Chat Messaging: Send, Reply, Edit, Pin, React, Delete, Typing
-  function handleComposerChange(val) {
+  function handleComposerChange(val, cursorPos) {
     setChatInput(val);
+    updateMentionFromInput(val, cursorPos);
     const now = Date.now();
     if (val.trim() && activeTextChannelId && wsRef.current?.readyState === 1 && now - lastTypingSentRef.current > 2000) {
       lastTypingSentRef.current = now;
@@ -2192,6 +2320,7 @@ export default function App() {
 
   async function handleSendMessage(e) {
     e.preventDefault();
+    setMentionQuery(null);
     const text = chatInput.trim();
     if (!text) return;
     const u = ensureSignedIn();
@@ -3582,12 +3711,13 @@ export default function App() {
                 <div className="channel-item-wrap">
                   {textChannels.map((ch) => {
                     const isUnread = unreadChannels.has(ch.id);
+                    const hasActiveEvent = activeEventChannelIds.has(ch.id);
                     return (
                       <div key={ch.id} className="channel-row">
                         <button
                           type="button"
                           className={`channel-btn ${mainView === 'chat' && activeTextChannelId === ch.id ? 'active' : ''} ${
-                            isUnread ? 'has-unread' : ''
+                            isUnread || hasActiveEvent ? 'has-unread' : ''
                           }`}
                           onClick={() => {
                             setActiveTextChannelId(ch.id);
@@ -3600,7 +3730,17 @@ export default function App() {
                           {ch.isPrivate && (
                             <Lock size={12} color="var(--text-muted)" aria-label="Özel kanal" title="Özel kanal (rol kısıtlı)" />
                           )}
-                          {isUnread && <span className="unread-dot" aria-label="Okunmamış mesaj var" />}
+                          {hasActiveEvent ? (
+                            <span
+                              className="channel-event-badge"
+                              title="Bu kanalda aktif etkinlik oylaması var!"
+                              aria-label="1 aktif etkinlik"
+                            >
+                              1
+                            </span>
+                          ) : (
+                            isUnread && <span className="unread-dot" aria-label="Okunmamış mesaj var" />
+                          )}
                         </button>
                         {myRoomPerms.manageChannels && (
                           <button
@@ -4815,6 +4955,48 @@ export default function App() {
                   </div>
                 )}
 
+                {mentionCandidates.length > 0 && (
+                  <div className="mention-picker" role="listbox" aria-label="Kullanıcı etiketle">
+                    <div className="mention-picker-header">Üyeler — @etiketle</div>
+                    <div className="mention-picker-list scroller">
+                      {mentionCandidates.map((cand, idx) => (
+                        <button
+                          key={cand.key}
+                          type="button"
+                          role="option"
+                          aria-selected={idx === mentionIndex}
+                          className={`mention-picker-item ${idx === mentionIndex ? 'active' : ''}`}
+                          onMouseEnter={() => setMentionIndex(idx)}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            insertMention(cand);
+                          }}
+                        >
+                          <span className="mention-picker-left">
+                            {cand.isEveryone ? (
+                              <span className="mention-picker-everyone-icon" aria-hidden="true">@</span>
+                            ) : (
+                              <Avatar
+                                name={cand.displayName}
+                                color={cand.color}
+                                avatarUrl={cand.avatarUrl}
+                                size={24}
+                                status={cand.isOnline ? 'online' : 'offline'}
+                              />
+                            )}
+                            <span className="mention-picker-name">
+                              {cand.isEveryone ? '@everyone' : cand.displayName}
+                            </span>
+                          </span>
+                          <span className="mention-picker-handle">
+                            {cand.isEveryone ? cand.sub : `@${cand.handle}`}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <form
                   className="composer-form"
                   style={replyingTo ? { borderStartStartRadius: 0, borderStartEndRadius: 0 } : undefined}
@@ -4854,7 +5036,28 @@ export default function App() {
                     }
                     aria-label="Mesaj yaz"
                     value={chatInput}
-                    onChange={(e) => handleComposerChange(e.target.value)}
+                    onChange={(e) => handleComposerChange(e.target.value, e.target.selectionStart)}
+                    onClick={(e) => updateMentionFromInput(e.currentTarget.value, e.currentTarget.selectionStart)}
+                    onKeyUp={(e) => {
+                      if (['ArrowUp', 'ArrowDown', 'Enter', 'Tab', 'Escape'].includes(e.key)) return;
+                      updateMentionFromInput(e.currentTarget.value, e.currentTarget.selectionStart);
+                    }}
+                    onKeyDown={(e) => {
+                      if (mentionCandidates.length === 0) return;
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setMentionIndex((i) => (i + 1) % mentionCandidates.length);
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setMentionIndex((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+                      } else if (e.key === 'Enter' || e.key === 'Tab') {
+                        e.preventDefault();
+                        insertMention(mentionCandidates[mentionIndex] || mentionCandidates[0]);
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setMentionQuery(null);
+                      }
+                    }}
                   />
                   <button
                     type="submit"

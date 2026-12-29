@@ -17,7 +17,7 @@ function Spoiler({ text }) {
 // Safe Discord-style inline formatter (no innerHTML / XSS safe)
 // Supports: **bold**, *italic*, ~~strike~~, `code`, ||spoiler||, @mentions, https:// links
 const TOKEN_REGEX =
-  /(https?:\/\/[^\s<]+)|(\*\*[^*\n]+\*\*)|(\|\|[^|\n]+\|\|)|(~~[^~\n]+~~)|(`[^`\n]+`)|(\*[^*\n]+\*)|(@[a-zA-Z0-9_.\u00c0-\u024f]+)/g;
+  /(https?:\/\/[^\s<]+)|(\*\*[^*\n]+\*\*)|(\|\|[^|\n]+\|\|)|(~~[^~\n]+~~)|(`[^`\n]+`)|(\*[^*\n]+\*)|(@[a-zA-Z0-9_.\-\u00c0-\u024f]+)/g;
 
 export function formatMessageText(text) {
   if (!text) return null;
