@@ -6380,6 +6380,61 @@
     color: var(--text-secondary);
   }
 
+  .global-ctx-menu {
+    position: fixed;
+    inset: unset;
+    margin: 0;
+    z-index: 99999;
+    min-width: 204px;
+    padding: 5px;
+    border-radius: var(--radius-md);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.62);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .global-ctx-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 0.82rem;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .global-ctx-item:hover:not(:disabled) {
+    background: var(--accent-brand-soft);
+    color: var(--accent-brand-text);
+  }
+
+  .global-ctx-item:disabled {
+    opacity: 0.42;
+    cursor: default;
+  }
+
+  .global-ctx-item kbd {
+    margin-inline-start: auto;
+    font-family: inherit;
+    font-size: 0.7rem;
+    color: var(--text-muted);
+  }
+
+  .global-ctx-sep {
+    height: 1px;
+    margin: 3px 6px;
+    background: var(--border-subtle);
+  }
+
   .mobile-members-btn {
     display: none;
   }

@@ -62,6 +62,7 @@ import Avatar from './components/Avatar.jsx';
 import UserContextMenu from './components/UserContextMenu.jsx';
 import UserProfilePopout from './components/UserProfilePopout.jsx';
 import ComposerMediaPicker, { isDirectMediaUrl } from './components/ComposerMediaPicker.jsx';
+import GlobalContextMenu from './components/GlobalContextMenu.jsx';
 import { ChannelEventCard, CreateEventModal } from './components/ChannelEventCard.jsx';
 import { AdminBadgeIcon, OwnerBadgeIcon, CustomBadgeIcon } from './components/BadgeIcons.jsx';
 import { loadSavedTheme, applyTheme } from './themes.js';
@@ -5528,6 +5529,9 @@ export default function App() {
         onKick={handleAdminKick}
         onBan={handleAdminBan}
       />
+
+      {/* Global Right-Click Cut / Copy / Paste / Link / Image Context Menu */}
+      <GlobalContextMenu onToast={pushToast} />
 
       {/* Toasts */}
       <div className="toast-stack" aria-live="polite">
