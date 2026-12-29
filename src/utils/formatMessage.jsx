@@ -79,17 +79,35 @@ export function formatMessageText(text) {
   return parts;
 }
 
+function hasMentionToken(lowerText, rawHandle) {
+  if (!rawHandle) return false;
+  const escaped = rawHandle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?:^|[\\s.,!?;:()\\[\\]])${escaped}(?=$|[\\s.,!?;:()\\[\\]])`, 'i');
+  return re.test(lowerText);
+}
+
 export function messageMentionsUser(text, profile) {
   if (!text) return false;
   const lower = text.toLocaleLowerCase('tr-TR');
-  if (lower.includes('@everyone') || lower.includes('@here') || lower.includes('@herkes')) {
+  if (
+    hasMentionToken(lower, '@everyone') ||
+    hasMentionToken(lower, '@here') ||
+    hasMentionToken(lower, '@herkes')
+  ) {
     return true;
   }
-  if (profile?.username && lower.includes(`@${profile.username.toLowerCase()}`)) {
+  if (profile?.username && hasMentionToken(lower, `@${profile.username.toLocaleLowerCase('tr-TR')}`)) {
     return true;
   }
-  if (profile?.displayName && lower.includes(`@${profile.displayName.toLocaleLowerCase('tr-TR')}`)) {
-    return true;
+  if (profile?.displayName) {
+    const disp = profile.displayName.toLocaleLowerCase('tr-TR').trim();
+    if (disp && hasMentionToken(lower, `@${disp}`)) {
+      return true;
+    }
+    const compact = disp.replace(/\s+/g, '');
+    if (compact && compact !== disp && hasMentionToken(lower, `@${compact}`)) {
+      return true;
+    }
   }
   return false;
 }

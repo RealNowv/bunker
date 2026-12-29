@@ -5005,6 +5005,19 @@
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
   }
 
+  .rail-unread-pill {
+    position: absolute;
+    inset-inline-start: -8px;
+    inset-block-start: 50%;
+    transform: translateY(-50%);
+    width: 4px;
+    height: 10px;
+    border-radius: 0 4px 4px 0;
+    background-color: #ffffff;
+    pointer-events: none;
+    box-shadow: 0 0 6px rgba(255, 255, 255, 0.5);
+  }
+
   .dm-add-friend-form {
     display: flex;
     align-items: center;

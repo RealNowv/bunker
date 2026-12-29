@@ -313,7 +313,8 @@ export default function App() {
   const [roomMembers, setRoomMembers] = useState([]);
   const [roomRoles, setRoomRoles] = useState([]);
   const [roomBans, setRoomBans] = useState([]);
-  const [unreadChannels, setUnreadChannels] = useState(() => new Set());
+  const [unreadChannelRooms, setUnreadChannelRooms] = useState(() => new Map()); // channelId -> roomId
+  const [unreadMentions, setUnreadMentions] = useState(() => new Map()); // channelId -> { count, roomId }
 
   // Right-click / ⋮ User Context Menu & Left-click Discord-style Profile Popout
   const [contextMenu, setContextMenu] = useState(null); // { x, y, target }
@@ -907,8 +908,34 @@ export default function App() {
   activeDmUserIdRef.current = activeDmUserId;
   const activeTextChannelIdRef = useRef(activeTextChannelId);
   activeTextChannelIdRef.current = activeTextChannelId;
+  const mainViewRef = useRef(mainView);
+  mainViewRef.current = mainView;
+  const roomsRef = useRef(rooms);
+  roomsRef.current = rooms;
   const profileRef = useRef(profile);
   profileRef.current = profile;
+
+  const readChannelLastReadMap = useCallback(() => {
+    try {
+      const raw = localStorage.getItem('bunker_channel_read_v1');
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }, []);
+
+  const saveChannelLastRead = useCallback(
+    (channelId, iso) => {
+      if (!channelId) return;
+      try {
+        const map = readChannelLastReadMap();
+        map[channelId] = iso || new Date().toISOString();
+        localStorage.setItem('bunker_channel_read_v1', JSON.stringify(map));
+      } catch {}
+    },
+    [readChannelLastReadMap]
+  );
 
   // Fetch & subscribe to channels + game_scores + room_members + room_roles + reactions for activeRoomId
   const fetchRoomDetails = useCallback(async () => {
@@ -921,7 +948,7 @@ export default function App() {
       setServerMuted(false);
       return;
     }
-    const [chRes, scRes, memRes, rolesRes, rxRes] = await Promise.all([
+    const [chRes, scRes, memRes, rolesRes, rxRes, recentMsgRes] = await Promise.all([
       supabase.from('channels').select('*').eq('room_id', activeRoomId).order('created_at', { ascending: true }),
       supabase.from('game_scores').select('*').eq('room_id', activeRoomId).order('points', { ascending: false }).limit(20),
       supabase.rpc('get_room_members', { p_room_id: activeRoomId }),
@@ -932,16 +959,81 @@ export default function App() {
         .order('position', { ascending: false })
         .order('created_at', { ascending: true }),
       supabase.from('message_reactions').select('message_id, user_id, emoji').eq('room_id', activeRoomId),
+      supabase
+        .from('messages')
+        .select('id, channel_id, author_id, content, created_at')
+        .eq('room_id', activeRoomId)
+        .order('created_at', { ascending: false })
+        .limit(60),
     ]);
 
     if (!chRes.error) {
       const list = (chRes.data || []).map(mapChannel);
       setChannels(list);
       const textChs = list.filter((c) => c.type === 'text');
+      const nextActiveTextId =
+        activeTextChannelIdRef.current && textChs.some((c) => c.id === activeTextChannelIdRef.current)
+          ? activeTextChannelIdRef.current
+          : textChs[0]?.id || null;
       setActiveTextChannelId((prev) => {
         if (prev && textChs.some((c) => c.id === prev)) return prev;
         return textChs[0]?.id || null;
       });
+
+      // Hydrate unread white dots & red mention badges for non-active text channels in this room
+      if (!recentMsgRes.error && Array.isArray(recentMsgRes.data)) {
+        const readMap = readChannelLastReadMap();
+        const nowIso = new Date().toISOString();
+        let readMapChanged = false;
+        const unreadFound = new Set();
+        const mentionFound = new Map();
+
+        for (const ch of textChs) {
+          if (!readMap[ch.id]) {
+            readMap[ch.id] = nowIso;
+            readMapChanged = true;
+          }
+        }
+        if (readMapChanged) {
+          try {
+            localStorage.setItem('bunker_channel_read_v1', JSON.stringify(readMap));
+          } catch {}
+        }
+
+        for (const msg of recentMsgRes.data) {
+          if (!msg?.channel_id || msg.author_id === user.id) continue;
+          const viewingThis =
+            !dmModeRef.current &&
+            mainViewRef.current === 'chat' &&
+            msg.channel_id === nextActiveTextId;
+          if (viewingThis) continue;
+          const lastRead = readMap[msg.channel_id];
+          if (lastRead && msg.created_at && msg.created_at > lastRead) {
+            unreadFound.add(msg.channel_id);
+            if (messageMentionsUser(msg.content, profileRef.current)) {
+              mentionFound.set(msg.channel_id, (mentionFound.get(msg.channel_id) || 0) + 1);
+            }
+          }
+        }
+
+        if (unreadFound.size > 0) {
+          setUnreadChannelRooms((prev) => {
+            const next = new Map(prev);
+            for (const chId of unreadFound) next.set(chId, activeRoomId);
+            return next;
+          });
+        }
+        if (mentionFound.size > 0) {
+          setUnreadMentions((prev) => {
+            const next = new Map(prev);
+            for (const [chId, cnt] of mentionFound.entries()) {
+              const existing = next.get(chId)?.count || 0;
+              next.set(chId, { count: Math.max(existing, cnt), roomId: activeRoomId });
+            }
+            return next;
+          });
+        }
+      }
     }
     if (!scRes.error) {
       setScores((scRes.data || []).map(mapScore));
@@ -964,7 +1056,7 @@ export default function App() {
     if (!rxRes.error && Array.isArray(rxRes.data)) {
       setReactions(rxRes.data);
     }
-  }, [user, activeRoomId]);
+  }, [user, activeRoomId, readChannelLastReadMap]);
 
   const fetchActiveRoomEvents = useCallback(async (roomIdToFetch) => {
     if (!roomIdToFetch) {
@@ -980,6 +1072,90 @@ export default function App() {
       setActiveEventChannelIds(new Set(data.map((r) => r.channel_id).filter(Boolean)));
     }
   }, []);
+
+  // Global realtime listener for messages across ALL joined Bunker rooms (white unread dots + red @everyone/@here/@user badges)
+  useEffect(() => {
+    if (!user) {
+      setUnreadChannelRooms(new Map());
+      setUnreadMentions(new Map());
+      return;
+    }
+    const globalMsgCh = supabase
+      .channel(`global-room-messages-${user.id}`)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
+        const row = payload.new;
+        if (!row || !row.room_id || !row.channel_id) return;
+        const isJoinedRoom = (roomsRef.current || []).some((r) => r.id === row.room_id);
+        if (!isJoinedRoom) return;
+
+        const isOther = row.author_id !== user.id;
+        if (!isOther) return;
+
+        const viewingThisChannel =
+          !dmModeRef.current &&
+          mainViewRef.current === 'chat' &&
+          row.room_id === activeRoomIdRef.current &&
+          row.channel_id === activeTextChannelIdRef.current;
+
+        const isMention = messageMentionsUser(row.content, profileRef.current);
+
+        if (viewingThisChannel) {
+          saveChannelLastRead(row.channel_id, row.created_at || new Date().toISOString());
+        } else {
+          setUnreadChannelRooms((prev) => {
+            if (prev.get(row.channel_id) === row.room_id) return prev;
+            const next = new Map(prev);
+            next.set(row.channel_id, row.room_id);
+            return next;
+          });
+          if (isMention) {
+            setUnreadMentions((prev) => {
+              const next = new Map(prev);
+              const cur = next.get(row.channel_id);
+              next.set(row.channel_id, { count: (cur?.count || 0) + 1, roomId: row.room_id });
+              return next;
+            });
+          }
+        }
+
+        const isBg = typeof document !== 'undefined' && (document.hidden || !document.hasFocus());
+        if (isMention) {
+          if (!deafenedRef.current) playSoundEffect('ping', 0.45);
+          const lowerText = (row.content || '').toLocaleLowerCase('tr-TR');
+          const isMassMention =
+            lowerText.includes('@everyone') || lowerText.includes('@here') || lowerText.includes('@herkes');
+          pushToast(
+            isMassMention
+              ? `🔔 ${row.author_name} herkesten bahsetti!`
+              : `🔔 ${row.author_name} senden bahsetti!`
+          );
+        }
+        if (isBg || !viewingThisChannel || isMention) {
+          const chObj =
+            row.room_id === activeRoomIdRef.current
+              ? (channelsRef.current || []).find((c) => c.id === row.channel_id)
+              : null;
+          const roomObj = (roomsRef.current || []).find((r) => r.id === row.room_id);
+          const chLabel = chObj?.name ? `#${chObj.name}` : roomObj?.name || 'Sohbet';
+          showDesktopNotification({
+            title: isMention ? `🔔 ${row.author_name} (${chLabel})` : `${row.author_name} (${chLabel})`,
+            body: row.content || (row.attachment_url ? '📷 Görsel gönderdi' : 'Yeni mesaj'),
+            tag: `bunker-ch-${row.channel_id}`,
+            onClick: () => {
+              setDmMode(false);
+              setActiveRoomId(row.room_id);
+              setMainView('chat');
+              setActiveTextChannelId(row.channel_id);
+            },
+          });
+        }
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(globalMsgCh);
+    };
+  }, [user, pushToast, showDesktopNotification, saveChannelLastRead]);
 
   useEffect(() => {
     if (!user || !activeRoomId) {
@@ -1026,59 +1202,31 @@ export default function App() {
           .eq('room_id', activeRoomId);
         if (Array.isArray(data)) setReactions(data);
       })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `room_id=eq.${activeRoomId}` }, (payload) => {
-        const row = payload.new;
-        if (!row) return;
-        const isOther = row.author_id !== user.id;
-        const viewingThisChannel = !dmModeRef.current && row.channel_id === activeTextChannelIdRef.current;
-        if (!viewingThisChannel && isOther) {
-          setUnreadChannels((prev) => {
-            const next = new Set(prev);
-            next.add(row.channel_id);
-            return next;
-          });
-        }
-        if (isOther) {
-          const isMention = messageMentionsUser(row.content, profileRef.current);
-          const isBg = typeof document !== 'undefined' && (document.hidden || !document.hasFocus());
-          if (isMention) {
-            if (!deafenedRef.current) playSoundEffect('ping', 0.45);
-            pushToast(`🔔 ${row.author_name} senden bahsetti!`);
-          }
-          if (isBg || !viewingThisChannel || isMention) {
-            const chObj = (channelsRef.current || []).find((c) => c.id === row.channel_id);
-            const chLabel = chObj?.name ? `#${chObj.name}` : 'Sohbet';
-            showDesktopNotification({
-              title: isMention ? `🔔 ${row.author_name} (${chLabel})` : `${row.author_name} (${chLabel})`,
-              body: row.content || (row.attachment_url ? '📷 Görsel gönderdi' : 'Yeni mesaj'),
-              tag: `bunker-ch-${row.channel_id}`,
-              onClick: () => {
-                setDmMode(false);
-                setMainView('chat');
-                setActiveTextChannelId(row.channel_id);
-              },
-            });
-          }
-        }
-      })
       .subscribe();
 
     return () => {
       supabase.removeChannel(ch);
     };
-  }, [user, activeRoomId, fetchRoomDetails, fetchDmContacts, pushToast, showDesktopNotification]);
+  }, [user, activeRoomId, fetchRoomDetails, fetchDmContacts, fetchActiveRoomEvents, pushToast, showDesktopNotification]);
 
-  // Clear unread dot when opening channel
+  // Clear unread white dot & red mention badge when opening channel
   useEffect(() => {
     if (activeTextChannelId && !dmMode && mainView === 'chat') {
-      setUnreadChannels((prev) => {
+      saveChannelLastRead(activeTextChannelId);
+      setUnreadChannelRooms((prev) => {
         if (!prev.has(activeTextChannelId)) return prev;
-        const next = new Set(prev);
+        const next = new Map(prev);
+        next.delete(activeTextChannelId);
+        return next;
+      });
+      setUnreadMentions((prev) => {
+        if (!prev.has(activeTextChannelId)) return prev;
+        const next = new Map(prev);
         next.delete(activeTextChannelId);
         return next;
       });
     }
-  }, [activeTextChannelId, dmMode, mainView]);
+  }, [activeTextChannelId, dmMode, mainView, saveChannelLastRead]);
 
   // Fetch & subscribe to messages for activeTextChannelId
   const fetchMessages = useCallback(async () => {
@@ -2251,7 +2399,19 @@ export default function App() {
         isEveryone: true,
         displayName: 'everyone',
         handle: 'everyone',
-        sub: 'Odadaki herkese bildirim gönder',
+        sub: 'Odadaki herkese kırmızı bildirim gönder',
+        isOnline: true,
+      });
+    }
+
+    const hereMatches = !q || 'here'.includes(q) || 'burada'.includes(q);
+    if (hereMatches) {
+      items.push({
+        key: '__here__',
+        isEveryone: true,
+        displayName: 'here',
+        handle: 'here',
+        sub: 'Aktif kullanıcılara kırmızı bildirim gönder',
         isOnline: true,
       });
     }
@@ -3436,13 +3596,24 @@ export default function App() {
 
         {rooms.map((r) => {
           const isVoiceHere = Boolean(activeVoiceChannelId && activeVoiceRoomId === r.id);
+          let roomMentionTotal = 0;
+          for (const entry of unreadMentions.values()) {
+            if (entry.roomId === r.id) roomMentionTotal += entry.count;
+          }
+          let roomHasUnread = false;
+          for (const rId of unreadChannelRooms.values()) {
+            if (rId === r.id) {
+              roomHasUnread = true;
+              break;
+            }
+          }
           return (
             <button
               key={r.id}
               type="button"
               className={`rail-btn ${r.iconUrl ? 'has-photo' : ''} ${!dmMode && r.id === activeRoomId ? 'active' : ''}`}
               aria-label={r.name}
-              title={`${r.name}${r.ownerId === user?.id ? ' (Oda Sahibi Sensin)' : ''}${isVoiceHere ? ' · 🔊 Sestesin' : ''}`}
+              title={`${r.name}${r.ownerId === user?.id ? ' (Oda Sahibi Sensin)' : ''}${isVoiceHere ? ' · 🔊 Sestesin' : ''}${roomMentionTotal > 0 ? ` · ${roomMentionTotal} etiketlenme` : roomHasUnread ? ' · Okunmamış mesaj var' : ''}`}
               onClick={() => {
                 setDmMode(false);
                 setActiveRoomId(r.id);
@@ -3453,6 +3624,13 @@ export default function App() {
                 <img src={r.iconUrl} alt={r.name} className="rail-icon-img" />
               ) : (
                 r.icon || '🎮'
+              )}
+              {roomMentionTotal > 0 ? (
+                <span className="rail-notif-badge" aria-hidden="true">
+                  {roomMentionTotal > 9 ? '9+' : roomMentionTotal}
+                </span>
+              ) : (
+                roomHasUnread && <span className="rail-unread-pill" aria-hidden="true" />
               )}
               {isVoiceHere && (
                 <span className="rail-voice-badge" aria-hidden="true">
@@ -3823,14 +4001,19 @@ export default function App() {
                 </div>
                 <div className="channel-item-wrap">
                   {textChannels.map((ch) => {
-                    const isUnread = unreadChannels.has(ch.id);
+                    const isUnread = unreadChannelRooms.has(ch.id);
+                    const mentionCount = unreadMentions.get(ch.id)?.count || 0;
                     const hasActiveEvent = activeEventChannelIds.has(ch.id);
+                    const redBadgeCount = mentionCount + (hasActiveEvent ? 1 : 0);
+                    const redTitleParts = [];
+                    if (mentionCount > 0) redTitleParts.push(`${mentionCount} etiketlenme`);
+                    if (hasActiveEvent) redTitleParts.push('1 aktif etkinlik');
                     return (
                       <div key={ch.id} className="channel-row">
                         <button
                           type="button"
                           className={`channel-btn ${mainView === 'chat' && activeTextChannelId === ch.id ? 'active' : ''} ${
-                            isUnread || hasActiveEvent ? 'has-unread' : ''
+                            isUnread || redBadgeCount > 0 ? 'has-unread' : ''
                           }`}
                           onClick={() => {
                             setActiveTextChannelId(ch.id);
@@ -3843,16 +4026,22 @@ export default function App() {
                           {ch.isPrivate && (
                             <Lock size={12} color="var(--text-muted)" aria-label="Özel kanal" title="Özel kanal (rol kısıtlı)" />
                           )}
-                          {hasActiveEvent ? (
+                          {redBadgeCount > 0 ? (
                             <span
                               className="channel-event-badge"
-                              title="Bu kanalda aktif etkinlik oylaması var!"
-                              aria-label="1 aktif etkinlik"
+                              title={redTitleParts.join(' · ')}
+                              aria-label={redTitleParts.join(', ')}
                             >
-                              1
+                              {redBadgeCount > 9 ? '9+' : redBadgeCount}
                             </span>
                           ) : (
-                            isUnread && <span className="unread-dot" aria-label="Okunmamış mesaj var" />
+                            isUnread && (
+                              <span
+                                className="unread-dot"
+                                title="Okunmamış mesaj var"
+                                aria-label="Okunmamış mesaj var"
+                              />
+                            )
                           )}
                         </button>
                         {myRoomPerms.manageChannels && (
