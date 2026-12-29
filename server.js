@@ -109,16 +109,16 @@ const APP_VERSION_INFO = {
   appVersion: '1.1',
   buildId: computeBuildId(),
   desktopVersion: '1.1',
-  desktopBuild: 4,
+  desktopBuild: 5,
   desktopDownloadUrl: 'https://drive.google.com/file/d/1R8f1PknKq5FDxfgozC0STw-MUARefNVz/view',
   desktopDirectDownloadUrl:
     'https://drive.usercontent.google.com/download?id=1R8f1PknKq5FDxfgozC0STw-MUARefNVz&export=download&confirm=t',
   changelog: [
-    'Masaüstü uygulamasında sağ tık menüsü (Kes / Kopyala / Yapıştır / Görseli Kopyala) ve F5 / Ctrl+R yenileme eklendi.',
-    'Oyun içi ses overlay kararlılığı artırıldı (Windows fare hook ve DWM çakışmaları giderildi).',
-    'Profilde "Oynuyor" kartında artık gerçek oyun kapak fotoğrafı görünüyor.',
+    'Otomatik güncelleme artık tamamen sessiz çalışıyor (güncelleme sırasında CMD penceresi açılmıyor).',
+    '@everyone, @here ve @kullanıcı etiketlerinde kırmızı bildirim, normal mesajlarda beyaz okunmamış noktası eklendi.',
+    'Uygulama içi sağ tık menüsü (Kes / Kopyala / Yapıştır / Tümünü Seç / Görsel & Link kopyala) eklendi.',
     'Sohbet ve DM\'de sürükle-bırak + Ctrl+V fotoğraf/GIF yapıştırma, Emoji & GIF seçici eklendi.',
-    'CGNAT/Simetrik NAT için otomatik WebSocket ses köprüsü eklendi.',
+    'Oyun içi ses overlay kararlılığı artırıldı ve profilde gerçek oyun kapak fotoğrafı eklendi.',
   ],
 };
 

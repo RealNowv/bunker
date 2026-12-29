@@ -974,7 +974,7 @@ ipcMain.on('bunker:voice-overlay-state', (_event, payload) => {
 // ============================================================
 // Built-in Portable .exe Self-Updater (zero manual downloads!)
 // ============================================================
-const DESKTOP_BUILD = 4;
+const DESKTOP_BUILD = 5;
 let desktopUpdateStatus = { state: 'idle', currentBuild: DESKTOP_BUILD };
 let stagedUpdatePath = null;
 let updateCheckInFlight = false;
@@ -1138,25 +1138,39 @@ function installPendingDesktopUpdate() {
     return { ok: false, error: 'Kurulacak hazır güncelleme bulunamadı.' };
   }
   try {
-    const batPath = path.join(os.tmpdir(), `bunker-update-${Date.now()}.cmd`);
-    const safeTmp = stagedUpdatePath.replace(/"/g, '');
-    const safeTarget = realExe.replace(/"/g, '');
-    const batContent = [
-      '@echo off',
-      'timeout /t 2 /nobreak > nul',
-      ':retry',
-      `move /Y "${safeTmp}" "${safeTarget}" > nul 2>&1`,
-      'if errorlevel 1 (',
-      '  timeout /t 1 /nobreak > nul',
-      '  goto retry',
-      ')',
-      `start "" "${safeTarget}"`,
-      'del "%~f0"',
+    // Use wscript.exe (GUI subsystem) instead of cmd.exe so NO black console/CMD window ever flashes
+    const vbsPath = path.join(os.tmpdir(), `bunker-update-${Date.now()}.vbs`);
+    const vbsEscape = (p) => String(p).replace(/"/g, '""');
+    const vbsContent = [
+      'Option Explicit',
+      'On Error Resume Next',
+      'Dim fso, shell, src, dst, i',
+      'Set fso = CreateObject("Scripting.FileSystemObject")',
+      'Set shell = CreateObject("WScript.Shell")',
+      `src = "${vbsEscape(stagedUpdatePath)}"`,
+      `dst = "${vbsEscape(realExe)}"`,
+      'WScript.Sleep 1800',
+      'For i = 1 To 30',
+      '  Err.Clear',
+      '  If fso.FileExists(src) Then',
+      '    fso.CopyFile src, dst, True',
+      '    If Err.Number = 0 Then',
+      '      fso.DeleteFile src, True',
+      '      Exit For',
+      '    End If',
+      '  End If',
+      '  WScript.Sleep 500',
+      'Next',
+      'shell.Run """" & dst & """", 1, False',
+      'Err.Clear',
+      'fso.DeleteFile WScript.ScriptFullName, True',
       '',
     ].join('\r\n');
-    fs.writeFileSync(batPath, batContent, 'utf8');
+    // UTF-16LE with BOM so Turkish/Unicode folder paths (e.g. Masaüstü) work flawlessly in VBScript
+    const bom = Buffer.from([0xff, 0xfe]);
+    fs.writeFileSync(vbsPath, Buffer.concat([bom, Buffer.from(vbsContent, 'utf16le')]));
 
-    const child = spawn('cmd.exe', ['/c', batPath], {
+    const child = spawn('wscript.exe', ['//B', '//Nologo', vbsPath], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
