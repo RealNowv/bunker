@@ -394,10 +394,15 @@ export default function App() {
 
   const checkForUpdates = useCallback(async () => {
     try {
-      const res = await fetch('/api/version', { cache: 'no-store' });
+      const res = await fetch(`/api/version?t=${Date.now()}`, { cache: 'no-store' });
       if (!res.ok) return { ok: false, hasUpdate: false };
       const data = await res.json();
       setVersionInfo(data);
+      // If desktop .exe has a newer build on server, trigger desktop self-updater immediately instead of waiting 30 min
+      const curDeskBuild = Number(window.bunkerDesktop?.desktopBuild || 0);
+      if (data?.desktopBuild && curDeskBuild > 0 && Number(data.desktopBuild) > curDeskBuild) {
+        window.bunkerDesktop?.checkDesktopUpdate?.().catch(() => {});
+      }
       if (!initialBuildIdRef.current) {
         initialBuildIdRef.current = data.buildId;
         return { ok: true, hasUpdate: false, data };
@@ -412,12 +417,17 @@ export default function App() {
 
   useEffect(() => {
     checkForUpdates();
-    const timer = setInterval(checkForUpdates, 5 * 60 * 1000);
+    const timer = setInterval(checkForUpdates, 60 * 1000);
     const onFocus = () => checkForUpdates();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') checkForUpdates();
+    };
     window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVis);
     return () => {
       clearInterval(timer);
       window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVis);
     };
   }, [checkForUpdates]);
 
@@ -1594,6 +1604,7 @@ export default function App() {
 
         ws.onopen = () => {
           lastPongAt = Date.now();
+          checkForUpdates();
           ws.send(
             JSON.stringify({
               type: 'auth',
@@ -3543,16 +3554,68 @@ export default function App() {
             )}
             {dmMode && <span className="desktop-titlebar-sep">· Özel Mesajlar</span>}
           </div>
-          {updateAvailable && (
-            <button
-              type="button"
-              className="desktop-update-pill"
-              onClick={() => window.location.reload()}
-              title="Yeni güncelleme hazır! Uygulamak için tıkla."
-            >
-              ✨ Güncelleme Hazır — Yenile
-            </button>
-          )}
+          {(() => {
+            const curDeskBuild = Number(desktopUpdate?.currentBuild || window.bunkerDesktop?.desktopBuild || 0);
+            const remoteDeskBuild = Number(desktopUpdate?.remoteBuild || versionInfo?.desktopBuild || 0);
+            const deskBehind = remoteDeskBuild > 0 && curDeskBuild > 0 && remoteDeskBuild > curDeskBuild;
+
+            if (desktopUpdate?.state === 'ready') {
+              return (
+                <button
+                  type="button"
+                  className="desktop-update-pill"
+                  onClick={() => window.bunkerDesktop?.installDesktopUpdate?.()}
+                  title="Yeni masaüstü sürümü hazır! Güncellemek ve yeniden başlatmak için tıkla."
+                >
+                  ⚡ Güncelleme Hazır — Yeniden Başlat
+                </button>
+              );
+            }
+            if (desktopUpdate?.state === 'downloading') {
+              return (
+                <button
+                  type="button"
+                  className="desktop-update-pill"
+                  onClick={() => {
+                    setProfileModalTab('updates');
+                    setProfileModalOpen(true);
+                  }}
+                  title="Yeni masaüstü sürümü indiriliyor"
+                >
+                  ⬇️ Güncelleniyor... %{desktopUpdate.percent || 0}
+                </button>
+              );
+            }
+            if (updateAvailable) {
+              return (
+                <button
+                  type="button"
+                  className="desktop-update-pill"
+                  onClick={() => window.location.reload()}
+                  title="Yeni güncelleme hazır! Uygulamak için tıkla."
+                >
+                  ✨ Güncelleme Hazır — Yenile
+                </button>
+              );
+            }
+            if (deskBehind) {
+              return (
+                <button
+                  type="button"
+                  className="desktop-update-pill"
+                  onClick={() => {
+                    setProfileModalTab('updates');
+                    setProfileModalOpen(true);
+                    window.bunkerDesktop?.checkDesktopUpdate?.().catch(() => {});
+                  }}
+                  title="Yeni masaüstü güncellemesi mevcut! İndirmek için tıkla."
+                >
+                  ✨ Güncelleme Mevcut — İndir
+                </button>
+              );
+            }
+            return null;
+          })()}
         </div>
       )}
       {/* 1. Server Rail */}
