@@ -208,6 +208,101 @@ app.get('/api/game-cover', async (req, res) => {
   return res.json({ imageUrl });
 });
 
+// GIF search & trending proxy (Tenor public v1 + tenor.com HTML fallback, cached in memory)
+const gifSearchCache = new Map(); // query -> { items, ts }
+const FALLBACK_GIFS = [
+  { id: 'fb1', title: 'Alkış', preview: 'https://media.tenor.com/4gPD1ccXRVgAAAAM/clap-applause.gif', url: 'https://media.tenor.com/4gPD1ccXRVgAAAAC/clap-applause.gif' },
+  { id: 'fb2', title: 'Haha', preview: 'https://media.tenor.com/1s2K6y2N8w8AAAAM/laughing-cat.gif', url: 'https://media.tenor.com/1s2K6y2N8w8AAAAC/laughing-cat.gif' },
+  { id: 'fb3', title: 'GG', preview: 'https://media.tenor.com/9X4P5q7R8SAAAAAM/gg-good-game.gif', url: 'https://media.tenor.com/9X4P5q7R8SAAAAAC/gg-good-game.gif' },
+  { id: 'fb4', title: 'Dans', preview: 'https://media.tenor.com/2roX3uxz_68AAAAM/cat-space.gif', url: 'https://media.tenor.com/2roX3uxz_68AAAAC/cat-space.gif' },
+];
+
+app.get('/api/gifs', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 60) : '';
+  const cacheKey = q.toLowerCase() || '__trending__';
+  res.setHeader('Cache-Control', 'public, max-age=300');
+
+  const cached = gifSearchCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < 10 * 60 * 1000) {
+    return res.json({ items: cached.items });
+  }
+
+  let items = [];
+
+  // 1. Try Tenor public v1 API
+  try {
+    const tenorUrl = q
+      ? `https://g.tenor.com/v1/search?q=${encodeURIComponent(q)}&key=LIVDSRZULELA&limit=24&media_filter=minimal&locale=tr_TR`
+      : `https://g.tenor.com/v1/trending?key=LIVDSRZULELA&limit=24&media_filter=minimal&locale=tr_TR`;
+    const r = await fetch(tenorUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (r.ok) {
+      const json = await r.json();
+      if (Array.isArray(json?.results)) {
+        items = json.results
+          .map((it) => {
+            const media = Array.isArray(it.media) ? it.media[0] : null;
+            const fullUrl = media?.gif?.url || media?.tinygif?.url || '';
+            const previewUrl = media?.tinygif?.url || media?.gif?.url || '';
+            if (!fullUrl) return null;
+            return {
+              id: String(it.id || fullUrl),
+              title: String(it.content_description || it.title || 'GIF').slice(0, 60),
+              preview: previewUrl,
+              url: fullUrl,
+            };
+          })
+          .filter(Boolean);
+      }
+    }
+  } catch {}
+
+  // 2. Fallback: parse public tenor.com search/trending HTML for media.tenor.com GIF URLs
+  if (items.length === 0) {
+    try {
+      const pageUrl = q
+        ? `https://tenor.com/search/${encodeURIComponent(q.replace(/\s+/g, '-'))}-gifs`
+        : 'https://tenor.com/tr';
+      const htmlRes = await fetch(pageUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          'Accept-Language': 'tr-TR,tr;q=0.9,en;q=0.8',
+        },
+        signal: AbortSignal.timeout(4500),
+      });
+      if (htmlRes.ok) {
+        const html = await htmlRes.text();
+        const matches = html.match(/https:\/\/media1?\.tenor\.com\/m\/[a-zA-Z0-9_-]+\/[^"'\s<>]+\.gif/g) || [];
+        const seen = new Set();
+        for (const url of matches) {
+          if (seen.has(url)) continue;
+          seen.add(url);
+          items.push({
+            id: `t_${seen.size}`,
+            title: q || 'GIF',
+            preview: url,
+            url,
+          });
+          if (items.length >= 24) break;
+        }
+      }
+    } catch {}
+  }
+
+  if (items.length === 0) {
+    items = FALLBACK_GIFS;
+  }
+
+  if (gifSearchCache.size >= 200) {
+    const oldest = gifSearchCache.keys().next().value;
+    if (oldest) gifSearchCache.delete(oldest);
+  }
+  gifSearchCache.set(cacheKey, { items, ts: Date.now() });
+  return res.json({ items });
+});
+
 const DEFAULT_STUN_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },

@@ -38,6 +38,7 @@ import {
   BarChart3,
   Users,
   Smartphone,
+  Smile,
 } from 'lucide-react';
 import {
   supabase,
@@ -60,6 +61,7 @@ import DmView from './components/DmView.jsx';
 import Avatar from './components/Avatar.jsx';
 import UserContextMenu from './components/UserContextMenu.jsx';
 import UserProfilePopout from './components/UserProfilePopout.jsx';
+import ComposerMediaPicker, { isDirectMediaUrl } from './components/ComposerMediaPicker.jsx';
 import { ChannelEventCard, CreateEventModal } from './components/ChannelEventCard.jsx';
 import { AdminBadgeIcon, OwnerBadgeIcon, CustomBadgeIcon } from './components/BadgeIcons.jsx';
 import { loadSavedTheme, applyTheme } from './themes.js';
@@ -421,6 +423,7 @@ export default function App() {
   const [chatInput, setChatInput] = useState('');
   const [mentionQuery, setMentionQuery] = useState(null); // { query, start, end } | null
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [mediaPickerMode, setMediaPickerMode] = useState(null); // 'emoji' | 'gif' | null
   const [activeEventChannelIds, setActiveEventChannelIds] = useState(() => new Set());
   const [replyingTo, setReplyingTo] = useState(null);
   const [editingMsgId, setEditingMsgId] = useState(null);
@@ -2340,10 +2343,17 @@ export default function App() {
   async function handleSendMessage(e) {
     e.preventDefault();
     setMentionQuery(null);
+    setMediaPickerMode(null);
     const text = chatInput.trim();
     if (!text) return;
     const u = ensureSignedIn();
     if (!u || !activeRoomId || !activeTextChannelId) return;
+
+    if (isDirectMediaUrl(text)) {
+      setChatInput('');
+      await handleSendGifUrl(text);
+      return;
+    }
 
     // Discord-style Bunker DJ music bot commands (!play, !çal, !skip, !pause, !devam, !stop, !loop)
     // Commands are ALSO posted visibly in the text channel, and Bunker DJ replies right below!
@@ -2513,15 +2523,18 @@ export default function App() {
     }
   }
 
-  async function handleImageUpload(e) {
-    const file = e.target.files?.[0];
-    e.target.value = '';
+  async function uploadAndSendImageFile(file) {
     if (!file || !user || !activeRoomId || !activeTextChannelId) return;
+    if (serverMuted || !canSendActiveText) {
+      pushToast('🔒 Bu kanalda görsel paylaşma yetkin yok.');
+      return;
+    }
     setUploadingImage(true);
     try {
       const publicUrl = await uploadChatImage(activeRoomId, file);
       const caption = chatInput.trim().slice(0, 1000);
       setChatInput('');
+      setMediaPickerMode(null);
       const { error } = await supabase.from('messages').insert({
         room_id: activeRoomId,
         channel_id: activeTextChannelId,
@@ -2533,11 +2546,73 @@ export default function App() {
         attachment_url: publicUrl,
       });
       if (error) throw new Error(error.message);
-      pushToast('📷 Görsel paylaşıldı!');
+      pushToast(file.type === 'image/gif' ? '🎞️ GIF paylaşıldı!' : '📷 Görsel paylaşıldı!');
     } catch (err) {
       pushToast(err?.message || 'Görsel yüklenemedi.');
     } finally {
       setUploadingImage(false);
+    }
+  }
+
+  async function handleImageUpload(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await uploadAndSendImageFile(file);
+  }
+
+  async function handleSendGifUrl(gifUrl) {
+    const cleanUrl = String(gifUrl || '').trim().slice(0, 2048);
+    if (!cleanUrl || !user || !activeRoomId || !activeTextChannelId) return;
+    if (serverMuted || !canSendActiveText) {
+      pushToast('🔒 Bu kanalda GIF gönderme yetkin yok.');
+      return;
+    }
+    setMediaPickerMode(null);
+    const { error } = await supabase.from('messages').insert({
+      room_id: activeRoomId,
+      channel_id: activeTextChannelId,
+      author_id: user.id,
+      author_name: profile.displayName || 'Oyuncu',
+      author_color: profile.avatarColor || '#5865f2',
+      author_avatar_url: profile.avatarUrl || null,
+      content: '',
+      attachment_url: cleanUrl,
+    });
+    if (error) {
+      pushToast(`GIF gönderilemedi: ${error.message}`);
+    }
+  }
+
+  function insertEmojiIntoChat(emoji) {
+    const el = chatInputRef.current;
+    const start = el && typeof el.selectionStart === 'number' ? el.selectionStart : chatInput.length;
+    const end = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : chatInput.length;
+    const nextVal = `${chatInput.slice(0, start)}${emoji}${chatInput.slice(end)}`;
+    const nextPos = start + emoji.length;
+    setChatInput(nextVal);
+    requestAnimationFrame(() => {
+      if (chatInputRef.current) {
+        chatInputRef.current.focus();
+        try {
+          chatInputRef.current.setSelectionRange(nextPos, nextPos);
+        } catch {}
+      }
+    });
+  }
+
+  function handleComposerPaste(e) {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          uploadAndSendImageFile(file);
+          return;
+        }
+      }
     }
   }
 
@@ -5033,6 +5108,14 @@ export default function App() {
                   </div>
                 )}
 
+                <ComposerMediaPicker
+                  mode={mediaPickerMode}
+                  onModeChange={setMediaPickerMode}
+                  onSelectEmoji={insertEmojiIntoChat}
+                  onSelectGif={handleSendGifUrl}
+                  onClose={() => setMediaPickerMode(null)}
+                />
+
                 <form
                   className="composer-form"
                   style={replyingTo ? { borderStartStartRadius: 0, borderStartEndRadius: 0 } : undefined}
@@ -5049,7 +5132,7 @@ export default function App() {
                     type="button"
                     className="icon-btn"
                     aria-label="Görsel yükle"
-                    title="Fotoğraf / ekran görüntüsü paylaş"
+                    title="Fotoğraf / GIF yükle (veya Ctrl+V ile yapıştır)"
                     disabled={uploadingImage || serverMuted || !canSendActiveText}
                     onClick={() => fileInputRef.current?.click()}
                   >
@@ -5068,10 +5151,11 @@ export default function App() {
                           ? '🔒 Bu kanalda sadece yetkili roller mesaj yazabilir (Sadece okuma).'
                           : uploadingImage
                             ? 'Görsel yükleniyor...'
-                            : `#${activeTextChannel?.name || 'genel'} kanalına mesaj yaz...`
+                            : `#${activeTextChannel?.name || 'genel'} kanalına mesaj yaz... (Ctrl+V ile görsel/GIF yapıştır)`
                     }
                     aria-label="Mesaj yaz"
                     value={chatInput}
+                    onPaste={handleComposerPaste}
                     onChange={(e) => handleComposerChange(e.target.value, e.target.selectionStart)}
                     onClick={(e) => updateMentionFromInput(e.currentTarget.value, e.currentTarget.selectionStart)}
                     onKeyUp={(e) => {
@@ -5095,6 +5179,26 @@ export default function App() {
                       }
                     }}
                   />
+                  <button
+                    type="button"
+                    className={`composer-gif-trigger ${mediaPickerMode === 'gif' ? 'active' : ''}`}
+                    aria-label="GIF seç ve gönder"
+                    title="GIF Ara & Gönder"
+                    disabled={uploadingImage || serverMuted || !canSendActiveText}
+                    onClick={() => setMediaPickerMode((m) => (m === 'gif' ? null : 'gif'))}
+                  >
+                    GIF
+                  </button>
+                  <button
+                    type="button"
+                    className={`icon-btn ${mediaPickerMode === 'emoji' ? 'active' : ''}`}
+                    aria-label="Emoji ekle"
+                    title="Emoji Seç"
+                    disabled={serverMuted || !canSendActiveText}
+                    onClick={() => setMediaPickerMode((m) => (m === 'emoji' ? null : 'emoji'))}
+                  >
+                    <Smile size={18} aria-hidden="true" />
+                  </button>
                   <button
                     type="submit"
                     className="btn btn-primary"

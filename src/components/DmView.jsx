@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ImagePlus, Send, Trash2, MessageCircle, UserPlus, Check, X, Clock } from 'lucide-react';
+import { ImagePlus, Send, Trash2, MessageCircle, UserPlus, Check, X, Clock, Smile } from 'lucide-react';
 import { supabase, uploadChatImage } from '../supabase.js';
 import { formatMessageText } from '../utils/formatMessage.jsx';
 import Avatar from './Avatar.jsx';
+import ComposerMediaPicker, { isDirectMediaUrl } from './ComposerMediaPicker.jsx';
 
 function formatTime(iso) {
   if (!iso) return '';
@@ -28,7 +29,9 @@ export default function DmView({
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [mediaPickerMode, setMediaPickerMode] = useState(null); // 'emoji' | 'gif' | null
   const fileRef = useRef(null);
+  const inputRef = useRef(null);
   const endRef = useRef(null);
 
   const contactId = activeContact?.user_id || null;
@@ -96,10 +99,16 @@ export default function DmView({
 
   async function handleSend(e) {
     e.preventDefault();
+    setMediaPickerMode(null);
     const text = input.trim();
     if (!text || !user || !contactId) return;
     if (!isFriend) {
       onToast?.('🔒 Özel mesaj gönderebilmek için önce arkadaş olmalısınız.');
+      return;
+    }
+    if (isDirectMediaUrl(text)) {
+      setInput('');
+      await handleSendGifUrl(text);
       return;
     }
     setInput('');
@@ -137,9 +146,7 @@ export default function DmView({
     }
   }
 
-  async function handleImage(e) {
-    const file = e.target.files?.[0];
-    e.target.value = '';
+  async function uploadAndSendFile(file) {
     if (!file || !user || !contactId) return;
     if (!isFriend) {
       onToast?.('🔒 Özel mesaj gönderebilmek için önce arkadaş olmalısınız.');
@@ -150,6 +157,7 @@ export default function DmView({
       const url = await uploadChatImage(`dm_${user.id}`, file);
       const caption = input.trim().slice(0, 1000);
       setInput('');
+      setMediaPickerMode(null);
       const { error } = await supabase.from('direct_messages').insert({
         sender_id: user.id,
         receiver_id: contactId,
@@ -169,6 +177,67 @@ export default function DmView({
       onToast?.(err?.message || 'Görsel gönderilemedi.');
     } finally {
       setUploading(false);
+    }
+  }
+
+  async function handleImage(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await uploadAndSendFile(file);
+  }
+
+  async function handleSendGifUrl(gifUrl) {
+    const cleanUrl = String(gifUrl || '').trim().slice(0, 2048);
+    if (!cleanUrl || !user || !contactId) return;
+    if (!isFriend) {
+      onToast?.('🔒 Özel mesaj gönderebilmek için önce arkadaş olmalısınız.');
+      return;
+    }
+    setMediaPickerMode(null);
+    const { error } = await supabase.from('direct_messages').insert({
+      sender_id: user.id,
+      receiver_id: contactId,
+      sender_name: profile.displayName || 'Oyuncu',
+      sender_color: profile.avatarColor || '#5865f2',
+      sender_avatar_url: profile.avatarUrl || null,
+      content: '',
+      attachment_url: cleanUrl,
+    });
+    if (error) {
+      onToast?.(`GIF gönderilemedi: ${error.message}`);
+    }
+  }
+
+  function insertEmoji(emoji) {
+    const el = inputRef.current;
+    const start = el && typeof el.selectionStart === 'number' ? el.selectionStart : input.length;
+    const end = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : input.length;
+    const nextVal = `${input.slice(0, start)}${emoji}${input.slice(end)}`;
+    const nextPos = start + emoji.length;
+    setInput(nextVal);
+    requestAnimationFrame(() => {
+      if (inputRef.current) {
+        inputRef.current.focus();
+        try {
+          inputRef.current.setSelectionRange(nextPos, nextPos);
+        } catch {}
+      }
+    });
+  }
+
+  function handlePaste(e) {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          uploadAndSendFile(file);
+          return;
+        }
+      }
     }
   }
 
@@ -363,35 +432,66 @@ export default function DmView({
             )}
           </div>
         ) : (
-          <form className="composer-form" onSubmit={handleSend}>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              style={{ display: 'none' }}
-              onChange={handleImage}
+          <>
+            <ComposerMediaPicker
+              mode={mediaPickerMode}
+              onModeChange={setMediaPickerMode}
+              onSelectEmoji={insertEmoji}
+              onSelectGif={handleSendGifUrl}
+              onClose={() => setMediaPickerMode(null)}
             />
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="Görsel gönder"
-              disabled={uploading}
-              onClick={() => fileRef.current?.click()}
-            >
-              <ImagePlus size={18} aria-hidden="true" />
-            </button>
-            <input
-              className="composer-input"
-              type="text"
-              maxLength={1000}
-              placeholder={uploading ? 'Görsel yükleniyor...' : `@${activeContact.display_name} kişisine özel mesaj yaz...`}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-            />
-            <button type="submit" className="btn btn-primary" disabled={!input.trim() || uploading} aria-label="Gönder">
-              <Send size={15} aria-hidden="true" />
-            </button>
-          </form>
+            <form className="composer-form" onSubmit={handleSend}>
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                style={{ display: 'none' }}
+                onChange={handleImage}
+              />
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Görsel gönder"
+                title="Fotoğraf / GIF yükle (veya Ctrl+V ile yapıştır)"
+                disabled={uploading}
+                onClick={() => fileRef.current?.click()}
+              >
+                <ImagePlus size={18} aria-hidden="true" />
+              </button>
+              <input
+                ref={inputRef}
+                className="composer-input"
+                type="text"
+                maxLength={1000}
+                placeholder={uploading ? 'Görsel yükleniyor...' : `@${activeContact.display_name} kişisine mesaj yaz... (Ctrl+V ile görsel/GIF yapıştır)`}
+                value={input}
+                onPaste={handlePaste}
+                onChange={(e) => setInput(e.target.value)}
+              />
+              <button
+                type="button"
+                className={`composer-gif-trigger ${mediaPickerMode === 'gif' ? 'active' : ''}`}
+                aria-label="GIF seç ve gönder"
+                title="GIF Ara & Gönder"
+                disabled={uploading}
+                onClick={() => setMediaPickerMode((m) => (m === 'gif' ? null : 'gif'))}
+              >
+                GIF
+              </button>
+              <button
+                type="button"
+                className={`icon-btn ${mediaPickerMode === 'emoji' ? 'active' : ''}`}
+                aria-label="Emoji ekle"
+                title="Emoji Seç"
+                onClick={() => setMediaPickerMode((m) => (m === 'emoji' ? null : 'emoji'))}
+              >
+                <Smile size={18} aria-hidden="true" />
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={!input.trim() || uploading} aria-label="Gönder">
+                <Send size={15} aria-hidden="true" />
+              </button>
+            </form>
+          </>
         )}
       </div>
     </div>
