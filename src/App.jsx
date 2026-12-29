@@ -424,6 +424,7 @@ export default function App() {
   const [mentionQuery, setMentionQuery] = useState(null); // { query, start, end } | null
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mediaPickerMode, setMediaPickerMode] = useState(null); // 'emoji' | 'gif' | null
+  const [chatDragOver, setChatDragOver] = useState(false);
   const [activeEventChannelIds, setActiveEventChannelIds] = useState(() => new Set());
   const [replyingTo, setReplyingTo] = useState(null);
   const [editingMsgId, setEditingMsgId] = useState(null);
@@ -4657,7 +4658,37 @@ export default function App() {
           />
         ) : (
           <div className="chat-body">
-            <div className="chat-column">
+            <div
+              className="chat-column"
+              style={{ position: 'relative' }}
+              onDragOver={(e) => {
+                if (serverMuted || !canSendActiveText || !e.dataTransfer?.types?.includes('Files')) return;
+                e.preventDefault();
+                if (!chatDragOver) setChatDragOver(true);
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget)) {
+                  setChatDragOver(false);
+                }
+              }}
+              onDrop={(e) => {
+                if (serverMuted || !canSendActiveText || !e.dataTransfer?.files?.length) return;
+                e.preventDefault();
+                setChatDragOver(false);
+                const file = Array.from(e.dataTransfer.files).find((f) => f.type.startsWith('image/'));
+                if (file) {
+                  uploadAndSendImageFile(file);
+                } else {
+                  pushToast('Sadece fotoğraf veya GIF dosyası bırakabilirsin.');
+                }
+              }}
+            >
+              {chatDragOver && (
+                <div className="chat-drop-overlay" aria-hidden="true">
+                  <div>📷 Fotoğraf / GIF göndermek için buraya bırak</div>
+                  <span>PNG, JPG, WEBP veya GIF</span>
+                </div>
+              )}
               {showPinned && (
                 <div className="pinned-drawer scroller" aria-label="Sabitlenmiş mesajlar">
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -5121,22 +5152,15 @@ export default function App() {
                   style={replyingTo ? { borderStartStartRadius: 0, borderStartEndRadius: 0 } : undefined}
                   onSubmit={handleSendMessage}
                 >
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
-                    style={{ display: 'none' }}
-                    onChange={handleImageUpload}
-                  />
                   <button
                     type="button"
-                    className="icon-btn"
-                    aria-label="Görsel yükle"
-                    title="Fotoğraf / GIF yükle (veya Ctrl+V ile yapıştır)"
+                    className={`icon-btn ${mediaPickerMode ? 'active' : ''}`}
+                    aria-label="Emoji ve GIF"
+                    title="Emoji & GIF"
                     disabled={uploadingImage || serverMuted || !canSendActiveText}
-                    onClick={() => fileInputRef.current?.click()}
+                    onClick={() => setMediaPickerMode((m) => (m ? null : 'emoji'))}
                   >
-                    <ImagePlus size={18} aria-hidden="true" />
+                    <Smile size={19} aria-hidden="true" />
                   </button>
                   <input
                     ref={chatInputRef}
@@ -5151,7 +5175,7 @@ export default function App() {
                           ? '🔒 Bu kanalda sadece yetkili roller mesaj yazabilir (Sadece okuma).'
                           : uploadingImage
                             ? 'Görsel yükleniyor...'
-                            : `#${activeTextChannel?.name || 'genel'} kanalına mesaj yaz... (Ctrl+V ile görsel/GIF yapıştır)`
+                            : `#${activeTextChannel?.name || 'genel'} kanalına mesaj yaz... (görsel sürükle veya Ctrl+V)`
                     }
                     aria-label="Mesaj yaz"
                     value={chatInput}
@@ -5179,26 +5203,6 @@ export default function App() {
                       }
                     }}
                   />
-                  <button
-                    type="button"
-                    className={`composer-gif-trigger ${mediaPickerMode === 'gif' ? 'active' : ''}`}
-                    aria-label="GIF seç ve gönder"
-                    title="GIF Ara & Gönder"
-                    disabled={uploadingImage || serverMuted || !canSendActiveText}
-                    onClick={() => setMediaPickerMode((m) => (m === 'gif' ? null : 'gif'))}
-                  >
-                    GIF
-                  </button>
-                  <button
-                    type="button"
-                    className={`icon-btn ${mediaPickerMode === 'emoji' ? 'active' : ''}`}
-                    aria-label="Emoji ekle"
-                    title="Emoji Seç"
-                    disabled={serverMuted || !canSendActiveText}
-                    onClick={() => setMediaPickerMode((m) => (m === 'emoji' ? null : 'emoji'))}
-                  >
-                    <Smile size={18} aria-hidden="true" />
-                  </button>
                   <button
                     type="submit"
                     className="btn btn-primary"

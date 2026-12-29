@@ -30,7 +30,7 @@ export default function DmView({
   const [input, setInput] = useState('');
   const [uploading, setUploading] = useState(false);
   const [mediaPickerMode, setMediaPickerMode] = useState(null); // 'emoji' | 'gif' | null
-  const fileRef = useRef(null);
+  const [dragOver, setDragOver] = useState(false);
   const inputRef = useRef(null);
   const endRef = useRef(null);
 
@@ -300,7 +300,37 @@ export default function DmView({
   }
 
   return (
-    <div className="chat-column" style={{ flex: 1, minHeight: 0 }}>
+    <div
+      className="chat-column"
+      style={{ flex: 1, minHeight: 0, position: 'relative' }}
+      onDragOver={(e) => {
+        if (!isFriend || !e.dataTransfer?.types?.includes('Files')) return;
+        e.preventDefault();
+        if (!dragOver) setDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) {
+          setDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        if (!isFriend || !e.dataTransfer?.files?.length) return;
+        e.preventDefault();
+        setDragOver(false);
+        const file = Array.from(e.dataTransfer.files).find((f) => f.type.startsWith('image/'));
+        if (file) {
+          uploadAndSendFile(file);
+        } else {
+          onToast?.('Sadece fotoğraf veya GIF dosyası bırakabilirsin.');
+        }
+      }}
+    >
+      {dragOver && (
+        <div className="chat-drop-overlay" aria-hidden="true">
+          <div>📷 Fotoğraf / GIF göndermek için buraya bırak</div>
+          <span>PNG, JPG, WEBP veya GIF</span>
+        </div>
+      )}
       <div className="messages-list scroller">
         {messages.length === 0 && (
           <div style={{ marginBlockStart: 'auto', paddingBlockEnd: '12px', color: 'var(--text-secondary)' }}>
@@ -441,52 +471,26 @@ export default function DmView({
               onClose={() => setMediaPickerMode(null)}
             />
             <form className="composer-form" onSubmit={handleSend}>
-              <input
-                ref={fileRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                style={{ display: 'none' }}
-                onChange={handleImage}
-              />
               <button
                 type="button"
-                className="icon-btn"
-                aria-label="Görsel gönder"
-                title="Fotoğraf / GIF yükle (veya Ctrl+V ile yapıştır)"
+                className={`icon-btn ${mediaPickerMode ? 'active' : ''}`}
+                aria-label="Emoji ve GIF"
+                title="Emoji & GIF"
                 disabled={uploading}
-                onClick={() => fileRef.current?.click()}
+                onClick={() => setMediaPickerMode((m) => (m ? null : 'emoji'))}
               >
-                <ImagePlus size={18} aria-hidden="true" />
+                <Smile size={19} aria-hidden="true" />
               </button>
               <input
                 ref={inputRef}
                 className="composer-input"
                 type="text"
                 maxLength={1000}
-                placeholder={uploading ? 'Görsel yükleniyor...' : `@${activeContact.display_name} kişisine mesaj yaz... (Ctrl+V ile görsel/GIF yapıştır)`}
+                placeholder={uploading ? 'Görsel yükleniyor...' : `@${activeContact.display_name} kişisine mesaj yaz... (görsel sürükle veya Ctrl+V)`}
                 value={input}
                 onPaste={handlePaste}
                 onChange={(e) => setInput(e.target.value)}
               />
-              <button
-                type="button"
-                className={`composer-gif-trigger ${mediaPickerMode === 'gif' ? 'active' : ''}`}
-                aria-label="GIF seç ve gönder"
-                title="GIF Ara & Gönder"
-                disabled={uploading}
-                onClick={() => setMediaPickerMode((m) => (m === 'gif' ? null : 'gif'))}
-              >
-                GIF
-              </button>
-              <button
-                type="button"
-                className={`icon-btn ${mediaPickerMode === 'emoji' ? 'active' : ''}`}
-                aria-label="Emoji ekle"
-                title="Emoji Seç"
-                onClick={() => setMediaPickerMode((m) => (m === 'emoji' ? null : 'emoji'))}
-              >
-                <Smile size={18} aria-hidden="true" />
-              </button>
               <button type="submit" className="btn btn-primary" disabled={!input.trim() || uploading} aria-label="Gönder">
                 <Send size={15} aria-hidden="true" />
               </button>
