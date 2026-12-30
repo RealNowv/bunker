@@ -10,6 +10,7 @@ export function ChannelEventCard({
   userId,
   isRoomOwner,
   isAdmin = false,
+  isPrimaryAdmin = false,
   roomMembers = [],
   currentUserProfile = null,
   onActiveEventChange,
@@ -210,8 +211,8 @@ export function ChannelEventCard({
     return { counts, votersByOption, total, myVote };
   }, [options.length, votes, userId, memberLookup, extraProfiles]);
 
-  const canClose = Boolean(userId && event && (event.created_by === userId || isRoomOwner || isAdmin));
-  const canInvalidate = Boolean(userId && event && isAdmin && !isInvalidated);
+  const canClose = Boolean(userId && event && (event.created_by === userId || isRoomOwner || isAdmin || isPrimaryAdmin));
+  const canInvalidate = Boolean(userId && event && isPrimaryAdmin && !isInvalidated);
 
   async function handleVote(optionIndex) {
     if (!event?.id || !userId || votingIndex !== null || isInvalidated) return;
