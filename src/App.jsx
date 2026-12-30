@@ -5027,6 +5027,7 @@ export default function App() {
                 channelId={activeTextChannelId}
                 userId={user?.id}
                 isRoomOwner={myRoomPerms.isRoomOwner}
+                isAdmin={profile.isAdmin}
                 roomMembers={roomMembers}
                 currentUserProfile={profile}
                 onActiveEventChange={setChannelHasActiveEvent}

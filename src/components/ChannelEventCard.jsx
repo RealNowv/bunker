@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { BarChart3, Check, ChevronDown, ChevronUp, Plus, Trash2, X } from 'lucide-react';
+import { Ban, BarChart3, Check, ChevronDown, ChevronUp, Plus, Trash2, X } from 'lucide-react';
 import { supabase } from '../supabase.js';
+
+const INVALIDATED_SENTINEL = '__BUNKER_INVALIDATED__';
 
 export function ChannelEventCard({
   roomId,
   channelId,
   userId,
   isRoomOwner,
+  isAdmin = false,
   roomMembers = [],
   currentUserProfile = null,
   onActiveEventChange,
@@ -17,6 +20,7 @@ export function ChannelEventCard({
   const [extraProfiles, setExtraProfiles] = useState({});
   const [votingIndex, setVotingIndex] = useState(null);
   const [closing, setClosing] = useState(false);
+  const [invalidating, setInvalidating] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -167,7 +171,15 @@ export function ChannelEventCard({
     };
   }, [event?.id, fetchVotes]);
 
-  const options = useMemo(() => (Array.isArray(event?.options) ? event.options : []), [event?.options]);
+  const isInvalidated = useMemo(
+    () => Array.isArray(event?.options) && event.options.includes(INVALIDATED_SENTINEL),
+    [event?.options]
+  );
+
+  const options = useMemo(
+    () => (Array.isArray(event?.options) ? event.options.filter((o) => o !== INVALIDATED_SENTINEL) : []),
+    [event?.options]
+  );
 
   const voteStats = useMemo(() => {
     const counts = new Array(options.length).fill(0);
@@ -198,10 +210,11 @@ export function ChannelEventCard({
     return { counts, votersByOption, total, myVote };
   }, [options.length, votes, userId, memberLookup, extraProfiles]);
 
-  const canClose = Boolean(userId && event && (event.created_by === userId || isRoomOwner));
+  const canClose = Boolean(userId && event && (event.created_by === userId || isRoomOwner || isAdmin));
+  const canInvalidate = Boolean(userId && event && isAdmin && !isInvalidated);
 
   async function handleVote(optionIndex) {
-    if (!event?.id || !userId || votingIndex !== null) return;
+    if (!event?.id || !userId || votingIndex !== null || isInvalidated) return;
     setErrorMsg('');
     setVotingIndex(optionIndex);
 
@@ -241,17 +254,40 @@ export function ChannelEventCard({
         .update({ is_active: false })
         .eq('id', event.id);
       if (error) {
-        setErrorMsg(error.message || 'Etkinlik kapatılamadı.');
+        setErrorMsg(error.message || 'Etkinlik bitirilemedi.');
       } else {
         setEvent(null);
         setVotes([]);
         onActiveEventChange?.(false);
-        onToast?.('Etkinlik kapatıldı.');
+        onToast?.('Etkinlik bitirildi.');
       }
     } catch {
-      setErrorMsg('Etkinlik kapatılırken hata oluştu.');
+      setErrorMsg('Etkinlik bitirilirken hata oluştu.');
     } finally {
       setClosing(false);
+    }
+  }
+
+  async function handleInvalidateEvent() {
+    if (!event?.id || !canInvalidate || invalidating) return;
+    setInvalidating(true);
+    setErrorMsg('');
+    const nextOptions = [...options, INVALIDATED_SENTINEL];
+    try {
+      const { error } = await supabase
+        .from('events')
+        .update({ options: nextOptions })
+        .eq('id', event.id);
+      if (error) {
+        setErrorMsg(error.message || 'Oylama geçersiz kılınamadı.');
+      } else {
+        setEvent((prev) => (prev ? { ...prev, options: nextOptions } : prev));
+        onToast?.('Oylama geçersiz kılındı.');
+      }
+    } catch {
+      setErrorMsg('Oylama geçersiz kılınırken hata oluştu.');
+    } finally {
+      setInvalidating(false);
     }
   }
 
@@ -259,26 +295,38 @@ export function ChannelEventCard({
 
   return (
     <section className="event-poll-banner" aria-label="Aktif etkinlik oylaması">
-      <div className="event-poll-card">
+      <div className={`event-poll-card ${isInvalidated ? 'invalidated' : ''}`}>
         <div className="event-poll-header">
           <div className="event-poll-title-wrap">
-            <span className="event-poll-badge">
-              <BarChart3 size={14} aria-hidden="true" />
-              Etkinlik Oylaması
+            <span className={`event-poll-badge ${isInvalidated ? 'invalidated' : ''}`}>
+              {isInvalidated ? <Ban size={14} aria-hidden="true" /> : <BarChart3 size={14} aria-hidden="true" />}
+              {isInvalidated ? 'Geçersiz Oylama' : 'Etkinlik Oylaması'}
             </span>
             <h3 className="event-poll-title">{event.title}</h3>
           </div>
           <div className="event-poll-actions">
             <span className="event-poll-total">{voteStats.total} oy</span>
+            {canInvalidate && (
+              <button
+                type="button"
+                className="event-poll-invalid-btn"
+                disabled={invalidating || closing}
+                onClick={handleInvalidateEvent}
+                title="Bu oylamayı geçersiz kıl (Sadece Yönetici)"
+              >
+                <Ban size={12} aria-hidden="true" />
+                {invalidating ? 'İşleniyor...' : 'Geçersiz Kıl'}
+              </button>
+            )}
             {canClose && (
               <button
                 type="button"
                 className="event-poll-close-btn"
-                disabled={closing}
+                disabled={closing || invalidating}
                 onClick={handleCloseEvent}
-                title="Etkinliği kapat"
+                title="Etkinliği bitir ve kaldır"
               >
-                {closing ? 'Kapatılıyor...' : 'Kapat'}
+                {closing ? 'Bitiriliyor...' : 'Bitir'}
               </button>
             )}
             <button
@@ -312,10 +360,10 @@ export function ChannelEventCard({
                 <button
                   key={`${event.id}-opt-${idx}`}
                   type="button"
-                  className={`event-poll-option ${isSelected ? 'selected' : ''}`}
-                  disabled={votingIndex !== null}
+                  className={`event-poll-option ${isSelected ? 'selected' : ''} ${isInvalidated ? 'invalidated' : ''}`}
+                  disabled={votingIndex !== null || isInvalidated}
                   aria-pressed={isSelected}
-                  title={voterTitle}
+                  title={isInvalidated ? 'Bu oylama geçersizdir.' : voterTitle}
                   onClick={() => handleVote(idx)}
                 >
                   <div className="event-poll-option-top">
@@ -363,6 +411,13 @@ export function ChannelEventCard({
                 </button>
               );
             })}
+          </div>
+        )}
+
+        {isInvalidated && (
+          <div className="event-poll-invalid-banner" role="status">
+            <Ban size={15} aria-hidden="true" />
+            <span>Bu oylama geçersizdir.</span>
           </div>
         )}
       </div>
