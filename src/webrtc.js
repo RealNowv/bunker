@@ -160,7 +160,8 @@ function enhanceOpusSdp(sdp, quality = 'high') {
 
   const extraParams = [
     'useinbandfec=1',
-    'minptime=10',
+    'usedtx=0',
+    'minptime=20',
     `maxaveragebitrate=${bitrate}`,
     ...(stereo ? ['stereo=1', 'sprop-stereo=1'] : []),
   ];
@@ -1096,44 +1097,37 @@ export class VoiceMeshManager {
       const localDb = rmsToDb(localRms);
 
       const useManualGate = !this.settings.pttEnabled && !this.settings.autoSensitivity;
-      const useAdaptiveGate = !this.settings.pttEnabled && this.settings.autoSensitivity && Boolean(this.settings.noiseSuppression);
-      const useAnyGate = useManualGate || useAdaptiveGate;
+      const useAdaptiveMeter = !this.settings.pttEnabled && this.settings.autoSensitivity && Boolean(this.settings.noiseSuppression);
 
       let localActive = false;
       if (!this.muted && !this.deafened && this.localAnalyser) {
         if (useManualGate) {
           const thresholdDb = Number(this.settings.sensitivityDb ?? -52);
-          const closeDb = thresholdDb - 4;
+          const closeDb = thresholdDb - 5;
           if (localDb >= thresholdDb || (this.gateOpen && localDb >= closeDb)) {
-            this.gateHoldUntil = nowMs + 240;
+            this.gateHoldUntil = nowMs + 380;
             localActive = true;
           } else if (nowMs < this.gateHoldUntil) {
             localActive = true;
           }
-        } else if (useAdaptiveGate) {
-          // Adaptive noise floor tracking when gate is closed (tracks ambient fan/room noise)
-          if (!this.gateOpen && localDb > -95 && localDb < -28) {
+        } else if (useAdaptiveMeter) {
+          // Track speaking indicator smoothly without chopping outbound mic audio
+          if (localDb > -95 && localDb < -28 && !localActive) {
             const clampedSample = Math.max(-72, Math.min(-38, localDb));
-            const alpha = clampedSample < this.noiseFloorDb ? 0.08 : 0.025;
+            const alpha = clampedSample < this.noiseFloorDb ? 0.08 : 0.02;
             this.noiseFloorDb = this.noiseFloorDb * (1 - alpha) + clampedSample * alpha;
           }
           const effectiveThreshold = Math.max(profile.minGateDb, this.noiseFloorDb + profile.gateMarginDb);
-          const voiceRatio = measureVoiceBandRatio(this.localAnalyser, ctx?.sampleRate);
-          const passesVoiceOpen =
-            localDb >= effectiveThreshold &&
-            (voiceRatio >= profile.voiceRatioMin || localDb >= effectiveThreshold + 8);
-          const passesVoiceHold = this.gateOpen && localDb >= effectiveThreshold - 4.5;
-
-          if (passesVoiceOpen || passesVoiceHold) {
-            this.gateHoldUntil = nowMs + profile.holdMs;
+          if (localDb >= effectiveThreshold) {
+            this.gateHoldUntil = nowMs + 300;
             localActive = true;
           } else if (nowMs < this.gateHoldUntil) {
             localActive = true;
           }
         } else {
           // PTT mode or Noise Suppression OFF + Auto Sensitivity ON
-          if (localDb >= -46) {
-            this.gateHoldUntil = nowMs + 220;
+          if (localDb >= -48) {
+            this.gateHoldUntil = nowMs + 260;
             localActive = true;
           } else if (nowMs < this.gateHoldUntil) {
             localActive = true;
@@ -1141,9 +1135,10 @@ export class VoiceMeshManager {
         }
       }
 
-      // Apply smooth gate gain to outbound mic (blocks background noise without clicking/popping)
+      // Only hard-gate outbound mic when user explicitly chose Manual Sensitivity mode.
+      // In Auto mode, Chromium's native WebRTC noiseSuppression handles background noise cleanly with ZERO syllable chopping!
       if (this.gateGainNode && ctx) {
-        const targetGain = !useAnyGate || localActive ? 1 : 0;
+        const targetGain = !useManualGate || localActive ? 1 : 0;
         if (this.gateOpen !== Boolean(targetGain)) {
           this.gateOpen = Boolean(targetGain);
           const ramp = targetGain ? 0.012 : 0.08;
@@ -1626,7 +1621,7 @@ export class VoiceMeshManager {
     if (!ctx || !sourceNode) return;
 
     try {
-      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const processor = ctx.createScriptProcessor(2048, 1, 1);
       const silent = ctx.createGain();
       silent.gain.value = 0;
 
@@ -1646,15 +1641,19 @@ export class VoiceMeshManager {
           sumSq += input[i] * input[i];
         }
         const rms = Math.sqrt(sumSq / (input.length / 4));
-        if (rms < 0.0012) return;
+        if (rms < 0.001) return;
 
         const inRate = ctx.sampleRate || 48000;
         const ratio = inRate / targetRate;
         const outLen = Math.max(1, Math.floor(input.length / ratio));
         const encoded = new Uint8Array(outLen);
+        // Boxcar-averaged downsampling eliminates aliasing hiss/crackling
         for (let i = 0; i < outLen; i++) {
-          const idx = Math.min(input.length - 1, Math.floor(i * ratio));
-          encoded[i] = encodeMuLawSample(input[idx]);
+          const start = Math.floor(i * ratio);
+          const end = Math.min(input.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+          let acc = 0;
+          for (let j = start; j < end; j++) acc += input[j];
+          encoded[i] = encodeMuLawSample(acc / (end - start));
         }
         const b64 = bytesToBase64(encoded);
         for (const pid of relayTargets) {
@@ -1716,6 +1715,13 @@ export class VoiceMeshManager {
         ch[i] = s;
         sumSq += s * s;
       }
+      // Micro 2.5ms edge fade prevents clicks/pops if a relay packet arrives late
+      const fadeSamples = Math.min(Math.floor(sr * 0.0025), Math.floor(bytes.length / 4));
+      for (let i = 0; i < fadeSamples; i++) {
+        const f = i / fadeSamples;
+        ch[i] *= f;
+        ch[bytes.length - 1 - i] *= f;
+      }
       const rms = Math.sqrt(sumSq / bytes.length);
       if (rmsToDb(rms) > -46) {
         entry.relaySpeakingUntil = Date.now() + 260;
@@ -1734,8 +1740,9 @@ export class VoiceMeshManager {
       src.connect(entry.relayGainNode);
 
       const now = ctx.currentTime;
-      if (!entry.relayNextPlayTime || entry.relayNextPlayTime < now || entry.relayNextPlayTime - now > 0.35) {
-        entry.relayNextPlayTime = now + 0.045;
+      // 110ms jitter buffer absorbs Turkey <-> US-East1 TCP/WS jitter without choppy silence gaps
+      if (!entry.relayNextPlayTime || entry.relayNextPlayTime < now || entry.relayNextPlayTime - now > 0.50) {
+        entry.relayNextPlayTime = now + 0.11;
       }
       src.start(entry.relayNextPlayTime);
       entry.relayNextPlayTime += audioBuf.duration;
