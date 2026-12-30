@@ -364,7 +364,7 @@ export function ChannelEventCard({
                   className={`event-poll-option ${isSelected ? 'selected' : ''} ${isInvalidated ? 'invalidated' : ''}`}
                   disabled={votingIndex !== null || isInvalidated}
                   aria-pressed={isSelected}
-                  title={isInvalidated ? 'Bu oylama geçersizdir.' : voterTitle}
+                  title={isInvalidated ? 'Bu oylama yönetici tarafından geçersiz kılınmıştır.' : voterTitle}
                   onClick={() => handleVote(idx)}
                 >
                   <div className="event-poll-option-top">
@@ -418,7 +418,7 @@ export function ChannelEventCard({
         {isInvalidated && (
           <div className="event-poll-invalid-banner" role="status">
             <Ban size={15} aria-hidden="true" />
-            <span>Bu oylama geçersizdir.</span>
+            <span>Bu oylama yönetici tarafından geçersiz kılınmıştır.</span>
           </div>
         )}
       </div>
