@@ -4446,7 +4446,7 @@ export default function App() {
               <span className="user-sub" style={user && playingGame ? { color: 'var(--accent-green)', fontWeight: 600 } : undefined}>
                 {user
                   ? playingGame
-                    ? `🎮 ${playingGame} oynuyor`
+                    ? `${playingGame} oynuyor`
                     : profile.username
                       ? `@${profile.username}`
                       : profile.statusText
@@ -5566,7 +5566,7 @@ export default function App() {
                           sub: isMutedMember
                             ? '🔇 Susturuldu'
                             : isOnline && live?.playingGame
-                              ? `🎮 ${live.playingGame} oynuyor`
+                              ? `${live.playingGame} oynuyor`
                               : isOnline
                                 ? live?.statusText || 'Çevrimiçi'
                                 : 'Çevrimdışı',
@@ -5597,7 +5597,7 @@ export default function App() {
                         sub: p.serverMuted
                           ? '🔇 Susturuldu'
                           : p.playingGame
-                            ? `🎮 ${p.playingGame} oynuyor`
+                            ? `${p.playingGame} oynuyor`
                             : p.statusText || 'Çevrimiçi',
                       }));
 
