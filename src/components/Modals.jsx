@@ -2642,8 +2642,8 @@ export function ProfileModal({
                   const isDesk =
                     typeof window !== 'undefined' &&
                     (Boolean(window.bunkerDesktop?.isDesktop) || navigator.userAgent.includes('BunkerDesktop'));
-                  const curBuild = Number(window.bunkerDesktop?.desktopBuild || 1);
-                  const remBuild = Number(versionInfo?.desktopBuild || 0);
+                  const curBuild = Number(desktopUpdate?.currentBuild || window.bunkerDesktop?.desktopBuild || 1);
+                  const remBuild = Number(desktopUpdate?.remoteBuild || versionInfo?.desktopBuild || 0);
                   const deskBehind = isDesk && remBuild > curBuild;
                   return (
                     <>
