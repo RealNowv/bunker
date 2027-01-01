@@ -121,19 +121,19 @@ export const SCREEN_RESOLUTION_PRESETS = {
 function getScreenTargetBitrate(resolution = '1080p', fps = 30) {
   const f = Number(fps) || 30;
   if (resolution === '720p') {
-    if (f >= 120) return 4_200_000;
-    if (f >= 60) return 3_200_000;
-    return 2_200_000;
+    if (f >= 120) return 5_000_000;
+    if (f >= 60) return 4_000_000;
+    return 2_800_000;
   }
   if (resolution === '1440p') {
-    if (f >= 120) return 9_000_000;
-    if (f >= 60) return 7_000_000;
-    return 4_800_000;
+    if (f >= 120) return 11_000_000;
+    if (f >= 60) return 9_000_000;
+    return 6_500_000;
   }
   // 1080p default
-  if (f >= 120) return 6_500_000;
-  if (f >= 60) return 4_800_000;
-  return 3_200_000;
+  if (f >= 120) return 8_500_000;
+  if (f >= 60) return 6_500_000;
+  return 4_500_000;
 }
 
 const QUALITY_BITRATES = {
@@ -192,6 +192,88 @@ function enhanceOpusSdp(sdp, quality = 'high') {
     }
   }
   return out.join('\r\n');
+}
+
+// Keep screen-share video crisp from second 1 by setting Chromium BWE start/min/max bitrates on H264/VP9/VP8/AV1
+export function enhanceVideoSdp(sdp, { startKbps = 2500, minKbps = 1200, maxKbps = 8000 } = {}) {
+  if (!sdp || typeof sdp !== 'string' || !sdp.includes('m=video')) return sdp;
+  const lines = sdp.split('\r\n');
+  const videoPayloads = new Set();
+  let inVideo = false;
+  for (const line of lines) {
+    if (line.startsWith('m=')) {
+      inVideo = line.startsWith('m=video');
+      continue;
+    }
+    if (!inVideo) continue;
+    const m = line.match(/^a=rtpmap:(\d+)\s+(H264|VP9|VP8|AV1)\//i);
+    if (m) videoPayloads.add(m[1]);
+  }
+  if (videoPayloads.size === 0) return sdp;
+
+  const extraParams = [
+    `x-google-start-bitrate=${Math.round(startKbps)}`,
+    `x-google-min-bitrate=${Math.round(minKbps)}`,
+    `x-google-max-bitrate=${Math.round(maxKbps)}`,
+  ];
+
+  const seenFmtp = new Set();
+  const out = [];
+  for (const line of lines) {
+    const fm = line.match(/^a=fmtp:(\d+)\s+(.*)$/);
+    if (fm && videoPayloads.has(fm[1])) {
+      seenFmtp.add(fm[1]);
+      let existing = fm[2];
+      for (const param of extraParams) {
+        const key = param.split('=')[0];
+        const re = new RegExp(`(?:^|;)\\s*${key}=[^;]*`, 'i');
+        if (re.test(existing)) {
+          existing = existing.replace(re, (match) => (match.startsWith(';') ? `;${param}` : param));
+        } else {
+          existing = existing ? `${existing};${param}` : param;
+        }
+      }
+      out.push(`a=fmtp:${fm[1]} ${existing}`);
+    } else {
+      out.push(line);
+    }
+  }
+
+  for (const pt of videoPayloads) {
+    if (seenFmtp.has(pt)) continue;
+    const idx = out.findIndex((l) => l.startsWith(`a=rtpmap:${pt} `));
+    if (idx >= 0) {
+      out.splice(idx + 1, 0, `a=fmtp:${pt} ${extraParams.join(';')}`);
+    }
+  }
+  return out.join('\r\n');
+}
+
+// Prefer hardware-accelerated H.264 (NVENC/AMF/QSV) -> VP9 -> AV1 -> VP8 while preserving RTX/RED/ULPFEC
+function preferHardwareVideoCodecs(pc, videoSender) {
+  if (!pc || !videoSender || typeof pc.getTransceivers !== 'function') return;
+  if (typeof RTCRtpSender === 'undefined' || typeof RTCRtpSender.getCapabilities !== 'function') return;
+  try {
+    const transceiver = pc.getTransceivers().find((t) => t.sender === videoSender);
+    if (!transceiver || typeof transceiver.setCodecPreferences !== 'function') return;
+    const caps = RTCRtpSender.getCapabilities('video');
+    if (!caps?.codecs?.length) return;
+
+    const rank = (mime) => {
+      const m = (mime || '').toLowerCase();
+      if (m === 'video/h264') return 0;
+      if (m === 'video/vp9') return 1;
+      if (m === 'video/av1') return 2;
+      if (m === 'video/vp8') return 3;
+      if (m === 'video/rtx' || m === 'video/red' || m === 'video/ulpfec') return 4;
+      return 5;
+    };
+
+    const sorted = [...caps.codecs].sort((a, b) => rank(a.mimeType) - rank(b.mimeType));
+    transceiver.setCodecPreferences(sorted);
+  } catch {
+    // Ignore on browsers where setCodecPreferences rejects specific profiles
+  }
 }
 
 export function rmsToDb(rms) {
@@ -960,7 +1042,11 @@ export class VoiceMeshManager {
     const tracksToSend = this.localScreenStream.getTracks().filter((t) => t.readyState !== 'ended');
     for (const track of tracksToSend) {
       try {
-        entry.screenSenders.push(entry.pc.addTrack(track, this.localScreenStream));
+        const sender = entry.pc.addTrack(track, this.localScreenStream);
+        entry.screenSenders.push(sender);
+        if (track.kind === 'video') {
+          preferHardwareVideoCodecs(entry.pc, sender);
+        }
       } catch {}
     }
     this.applySenderBitrates();
@@ -1328,7 +1414,7 @@ export class VoiceMeshManager {
             if (pc.signalingState !== 'stable') return;
             const enhanced = {
               type: offer.type,
-              sdp: enhanceOpusSdp(offer.sdp, this.settings.voiceQuality),
+              sdp: enhanceVideoSdp(enhanceOpusSdp(offer.sdp, this.settings.voiceQuality)),
             };
             await pc.setLocalDescription(enhanced);
             this.sendSignal(peerId, { description: pc.localDescription });
@@ -1610,10 +1696,17 @@ export class VoiceMeshManager {
               const answer = await pc.createAnswer();
               const enhanced = {
                 type: answer.type,
-                sdp: enhanceOpusSdp(answer.sdp, this.settings.voiceQuality),
+                sdp: enhanceVideoSdp(enhanceOpusSdp(answer.sdp, this.settings.voiceQuality)),
               };
               await pc.setLocalDescription(enhanced);
               this.sendSignal(fromId, { description: pc.localDescription });
+            }
+            // Re-apply sender bitrates & maintain-resolution AFTER negotiation stabilizes so Chromium keeps them!
+            if (pc.signalingState === 'stable') {
+              this.applySenderBitrates();
+              if (this.localScreenStream && entry.screenSenders.length > 0) {
+                this.applyScreenSenderParameters();
+              }
             }
           } else if (signal.candidate) {
             if (!pc.remoteDescription || !pc.remoteDescription.type) {
@@ -1931,13 +2024,13 @@ export class VoiceMeshManager {
     const resolution = this.settings.screenResolution || '1080p';
     const requestedFps = Math.max(15, Math.min(120, Number(this.settings.screenFps) || 30));
     const peerCount = Math.max(1, this.screenWatchers.size);
-    // In larger P2P mesh rooms (4+ active viewers), cap sender FPS to 30 so encoder CPU & upload stay healthy and voice never stutters
-    const effFps = peerCount >= 4 && requestedFps > 30 ? 30 : requestedFps;
+    // Only cap FPS to 30 when 5+ active viewers are watching simultaneously
+    const effFps = peerCount >= 5 && requestedFps > 30 ? 30 : requestedFps;
     const singlePeerTarget = getScreenTargetBitrate(resolution, effFps);
-    // Realistic multi-peer total upload budget (5.5 Mbps) so home VDSL/Fiber uplinks never bufferbloat or kill voice audio
-    const totalMeshVideoBudget = peerCount <= 1 ? singlePeerTarget : 5_500_000;
+    // Opt-in viewers only (typically 1-3 people): 9 Mbps total video budget with crisp 1.5 Mbps per-viewer floor
+    const totalMeshVideoBudget = peerCount <= 1 ? singlePeerTarget : 9_000_000;
     const perPeerBitrate = Math.max(
-      700_000,
+      1_500_000,
       Math.min(singlePeerTarget, Math.floor(totalMeshVideoBudget / peerCount))
     );
 
@@ -1972,18 +2065,20 @@ export class VoiceMeshManager {
           }
           params.encodings[0].maxBitrate = perPeerBitrate;
           params.encodings[0].maxFramerate = effFps;
+          // Lock 1:1 native resolution so WebRTC never crushes 1080p down to blurry 360p pixel soup
+          params.encodings[0].scaleResolutionDownBy = 1.0;
           // Video MUST stay strictly lower priority than voice audio so speech packets never stutter or drop
           params.encodings[0].priority = 'low';
           params.encodings[0].networkPriority = 'low';
-          // Preserve sharpness ('maintain-resolution' at 30fps, 'balanced' at 60fps+) instead of crushing to 240p
-          params.degradationPreference = effFps <= 30 ? 'maintain-resolution' : 'balanced';
+          params.degradationPreference = 'maintain-resolution';
           sender.setParameters(params).catch(() => {
             try {
               const fb = sender.getParameters();
               if (!fb.encodings || fb.encodings.length === 0) fb.encodings = [{}];
               fb.encodings[0].maxBitrate = perPeerBitrate;
               fb.encodings[0].maxFramerate = effFps;
-              fb.degradationPreference = effFps <= 30 ? 'maintain-resolution' : 'balanced';
+              fb.encodings[0].scaleResolutionDownBy = 1.0;
+              fb.degradationPreference = 'maintain-resolution';
               sender.setParameters(fb).catch(() => {});
             } catch {}
           });

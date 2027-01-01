@@ -345,3 +345,50 @@ test('6. Electron desktop/main.js disables Windows 11 EcoQoS, occlusion throttli
   assert.equal(mMain[1], mPreload[1], 'desktop/main.js DESKTOP_BUILD must match desktop/preload.js desktopBuild');
   assert.equal(mMain[1], mServer[1], 'desktop/main.js DESKTOP_BUILD must match server.js desktopBuild');
 });
+
+test('7. Screen-share video quality: enhanceVideoSdp sets BWE floor and sender locks maintain-resolution + 1:1 scale', async () => {
+  installBrowserMocks();
+  const { VoiceMeshManager, enhanceVideoSdp } = await import('../src/webrtc.js');
+
+  const sampleSdp = [
+    'v=0',
+    'm=audio 9 UDP/TLS/RTP/SAVPF 111',
+    'a=rtpmap:111 opus/48000/2',
+    'm=video 9 UDP/TLS/RTP/SAVPF 102 103 96 97',
+    'a=rtpmap:102 H264/90000',
+    'a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f',
+    'a=rtpmap:103 rtx/90000',
+    'a=fmtp:103 apt=102',
+    'a=rtpmap:96 VP9/90000',
+    'a=rtpmap:97 rtx/90000',
+    'a=fmtp:97 apt=96',
+  ].join('\r\n');
+
+  const outSdp = enhanceVideoSdp(sampleSdp);
+  assert.match(outSdp, /a=fmtp:102 .*x-google-start-bitrate=2500/, 'H264 must get start-bitrate=2500');
+  assert.match(outSdp, /a=fmtp:102 .*x-google-min-bitrate=1200/, 'H264 must get min-bitrate=1200');
+  assert.match(outSdp, /a=fmtp:102 .*x-google-max-bitrate=8000/, 'H264 must get max-bitrate=8000');
+  assert.match(outSdp, /a=fmtp:96 .*x-google-start-bitrate=2500/, 'VP9 must get injected fmtp with start-bitrate');
+  assert.doesNotMatch(outSdp, /a=fmtp:103 .*x-google-start-bitrate/, 'RTX payload must NOT get bitrate params');
+
+  let appliedVideoParams = null;
+  const host = new VoiceMeshManager({ sendSignal: () => {}, onLocalScreenChange: () => {} });
+  host.myClientId = 'host';
+  const peer = host.createPeer('v1');
+  const origAdd = peer.pc.addTrack.bind(peer.pc);
+  peer.pc.addTrack = (track, stream) => {
+    const sender = origAdd(track, stream);
+    sender.setParameters = async (p) => {
+      if (track.kind === 'video') appliedVideoParams = p;
+    };
+    return sender;
+  };
+  await host.startScreenShare({ resolution: '1080p', fps: 60, audio: true });
+  await host.handleSignal('v1', { screenWatch: true });
+  assert.ok(appliedVideoParams, 'Video sender parameters must be applied');
+  assert.equal(appliedVideoParams.degradationPreference, 'maintain-resolution', 'Must lock maintain-resolution even at 60fps');
+  assert.equal(appliedVideoParams.encodings[0].scaleResolutionDownBy, 1.0, 'Must lock 1:1 native scale');
+  assert.equal(appliedVideoParams.encodings[0].maxBitrate, 6_500_000, '1080p/60 single viewer must get 6.5 Mbps');
+  assert.equal(appliedVideoParams.encodings[0].priority, 'low', 'Video must stay lower priority than voice');
+  host.stopScreenShare();
+});
