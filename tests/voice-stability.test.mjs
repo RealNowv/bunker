@@ -285,7 +285,7 @@ test('4. Auto-sensitivity mode never chops quiet speech syllables & WS relay use
   );
 });
 
-test('5. Opt-in Watch Stream & broadcaster outbound screen-audio echo gate work properly', async () => {
+test('5. Opt-in Watch Stream sends native screen audio (no silent WebAudio wrapper) & native track.enabled echo gate works', async () => {
   installBrowserMocks();
   const { VoiceMeshManager } = await import('../src/webrtc.js');
   const sent = [];
@@ -303,14 +303,20 @@ test('5. Opt-in Watch Stream & broadcaster outbound screen-audio echo gate work 
   assert.equal(p2.screenSenders.length, 0);
 
   await broadcaster.handleSignal('viewer-1', { screenWatch: true });
-  assert.equal(p1.screenSenders.length, 2, 'Watching peer receives video + echo-gated audio');
+  assert.equal(p1.screenSenders.length, 2, 'Watching peer receives video + native screen audio');
+  assert.equal(p1.screenSenders[1].track.id, 'raw-screen-aud-1', 'Must send native raw screen audio track directly (avoiding Chromium WebAudio loopback silence bug)');
+  assert.equal(p1.screenSenders[1].track.enabled, true, 'Screen audio track must be enabled during normal playback');
   assert.equal(p2.screenSenders.length, 0, 'Other peer still receives 0 screen tracks');
 
   broadcaster.startSpeakingMeter();
-  p2.relaySpeakingUntil = Date.now() + 150;
+  p2.relaySpeakingUntil = Date.now() + 100;
   await new Promise((r) => setTimeout(r, 90));
-  assert.equal(broadcaster.outboundScreenDucked, true, 'Broadcaster loopback audio must duck when any friend speaks');
-  assert.equal(broadcaster.screenAudioGainNode.gain.value, 0);
+  assert.equal(broadcaster.outboundScreenDucked, true, 'Broadcaster loopback track must mute when any friend speaks');
+  assert.equal(p1.screenSenders[1].track.enabled, false, 'Native rawScreenAudio.enabled must be false while friend speaks');
+
+  await new Promise((r) => setTimeout(r, 460));
+  assert.equal(broadcaster.outboundScreenDucked, false, 'Broadcaster loopback track must unmute after friend stops speaking');
+  assert.equal(p1.screenSenders[1].track.enabled, true, 'Native rawScreenAudio.enabled must return to true so viewers hear stream audio');
 
   broadcaster.stopScreenShare();
   clearInterval(broadcaster.meterTimer);

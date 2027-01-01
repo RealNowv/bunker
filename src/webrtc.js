@@ -955,12 +955,9 @@ export class VoiceMeshManager {
   attachScreenTracksToPeer(entry) {
     if (!entry || !entry.pc || entry.pc.signalingState === 'closed' || !this.localScreenStream) return;
     if (entry.screenSenders.length > 0) return;
-    const videoTracks = this.localScreenStream.getVideoTracks().filter((t) => t.readyState !== 'ended');
-    const audioTrack =
-      this.outboundScreenAudioTrack && this.outboundScreenAudioTrack.readyState !== 'ended'
-        ? this.outboundScreenAudioTrack
-        : this.localScreenStream.getAudioTracks().find((t) => t.readyState !== 'ended') || null;
-    const tracksToSend = audioTrack ? [...videoTracks, audioTrack] : videoTracks;
+    // Send raw native screen tracks directly (NEVER pipe Windows WASAPI loopback through WebAudio
+    // MediaStreamAudioDestinationNode, which outputs silence in Chromium/Electron!).
+    const tracksToSend = this.localScreenStream.getTracks().filter((t) => t.readyState !== 'ended');
     for (const track of tracksToSend) {
       try {
         entry.screenSenders.push(entry.pc.addTrack(track, this.localScreenStream));
@@ -1215,9 +1212,11 @@ export class VoiceMeshManager {
         this.syncScreenAudioTracksOnly();
       }
 
-      // Broadcaster-side primary echo killer: mute outbound screen-share system loopback audio
-      // whenever ANY remote friend is speaking on the broadcaster's PC so NO ONE hears their voice echoed back!
-      if (this.screenAudioGainNode && ctx) {
+      // Broadcaster-side primary echo killer: natively toggle rawScreenAudio.enabled (zero WebAudio silence bug!)
+      // whenever ANY remote friend is actively speaking (> -40 dB) so viewers hear full game/video audio
+      // when quiet and ZERO echo of friends' voices when someone talks!
+      const rawScreenAudioTrack = this.localScreenStream?.getAudioTracks?.()[0] || null;
+      if (rawScreenAudioTrack && rawScreenAudioTrack.readyState === 'live') {
         let anyRemoteSpeakingNow = false;
         if (!this.deafened) {
           for (const [peerId, entry] of this.peers.entries()) {
@@ -1228,7 +1227,7 @@ export class VoiceMeshManager {
             if (entry.audioTracks) {
               for (const tObj of entry.audioTracks.values()) {
                 if (this.isScreenAudioTrack(peerId, tObj)) continue;
-                if (tObj.analyser && rmsToDb(measureRms(tObj.analyser)) > -50) {
+                if (tObj.analyser && rmsToDb(measureRms(tObj.analyser)) > -40) {
                   anyRemoteSpeakingNow = true;
                   break;
                 }
@@ -1238,14 +1237,12 @@ export class VoiceMeshManager {
           }
         }
         if (anyRemoteSpeakingNow) {
-          this.remoteDuckHoldUntil = nowMs + 420;
+          this.remoteDuckHoldUntil = nowMs + 340;
         }
         const shouldDuckOutbound = nowMs < (this.remoteDuckHoldUntil || 0);
-        if (Boolean(this.outboundScreenDucked) !== shouldDuckOutbound) {
+        if (Boolean(this.outboundScreenDucked) !== shouldDuckOutbound || rawScreenAudioTrack.enabled === shouldDuckOutbound) {
           this.outboundScreenDucked = shouldDuckOutbound;
-          const targetGain = shouldDuckOutbound ? 0 : 1;
-          const tc = shouldDuckOutbound ? 0.008 : 0.04;
-          this.screenAudioGainNode.gain.setTargetAtTime(targetGain, ctx.currentTime, tc);
+          rawScreenAudioTrack.enabled = !shouldDuckOutbound;
         }
       }
 
@@ -2167,7 +2164,7 @@ export class VoiceMeshManager {
               systemAudio: shareAudio ? 'include' : 'exclude',
               audio: shareAudio
                 ? {
-                    suppressLocalAudioPlayback: true,
+                    suppressLocalAudioPlayback: false,
                     restrictOwnAudio: true,
                     echoCancellation: false,
                     noiseSuppression: false,
@@ -2199,32 +2196,19 @@ export class VoiceMeshManager {
       if (!stream) return false;
 
       // Resume AudioContext immediately in case OS screen picker suspended it
-      const ctx = this.ensureAudioContext();
+      this.ensureAudioContext();
 
       this.localScreenStream = stream;
       this.screenWatchers.clear();
       this.remoteDuckHoldUntil = 0;
       this.outboundScreenDucked = false;
-
-      // Route broadcaster's system loopback audio through a Web Audio GainNode so we can instantly
-      // mute outbound loopback audio (in 8ms) whenever ANY remote friend talks -> ZERO echo for everyone!
-      const rawScreenAudio = stream.getAudioTracks()[0] || null;
       this.outboundScreenAudioTrack = null;
-      if (rawScreenAudio && ctx) {
-        try {
-          const src = ctx.createMediaStreamSource(new MediaStream([rawScreenAudio]));
-          const gain = ctx.createGain();
-          gain.gain.value = 1;
-          const dest = ctx.createMediaStreamDestination();
-          src.connect(gain);
-          gain.connect(dest);
-          this.screenAudioSourceNode = src;
-          this.screenAudioGainNode = gain;
-          this.screenAudioDestNode = dest;
-          this.outboundScreenAudioTrack = dest.stream.getAudioTracks()[0] || null;
-        } catch {
-          this.outboundScreenAudioTrack = null;
-        }
+
+      // Keep raw native screen audio track untouched (no WebAudio MediaStreamAudioDestinationNode,
+      // which causes Chromium/Electron Windows WASAPI loopback to output silence!).
+      const rawScreenAudio = stream.getAudioTracks()[0] || null;
+      if (rawScreenAudio) {
+        rawScreenAudio.enabled = true;
       }
 
       const videoTrack = stream.getVideoTracks()[0];
