@@ -42,14 +42,23 @@ if (!gotLock) {
 }
 
 // Keep background audio & WebRTC timers running smoothly when minimized to tray or occluded by fullscreen games
+// Disabling UseEcoQoSForBackgroundProcess stops Windows 11 Efficiency Mode from throttling Bunker onto E-cores during games!
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
-app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,IntensiveWakeUpThrottling');
+app.commandLine.appendSwitch(
+  'disable-features',
+  'CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,UseEcoQoSForBackgroundProcess'
+);
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
+}
+if (process.platform === 'win32') {
+  try {
+    os.setPriority(0, os.constants.priority.PRIORITY_ABOVE_NORMAL);
+  } catch {}
 }
 
 function isAllowedInApp(urlStr) {
@@ -174,6 +183,11 @@ function createWindow() {
     },
   });
 
+  // Explicitly enforce backgroundThrottling=false so minimizing/hiding to tray never slows voice timers or audio
+  try {
+    mainWindow.webContents.setBackgroundThrottling(false);
+  } catch {}
+
   // Tag User-Agent so Bunker web UI knows it is running inside Bunker Desktop
   const baseUa = mainWindow.webContents.getUserAgent();
   mainWindow.webContents.setUserAgent(`${baseUa} BunkerDesktop/1.1.0`);
@@ -191,6 +205,9 @@ function createWindow() {
       overlayPinnedMain = false;
       mainWindow.setAlwaysOnTop(false);
       mainWindow.hide();
+      try {
+        mainWindow.webContents.setBackgroundThrottling(false);
+      } catch {}
     }
   });
 
@@ -684,6 +701,7 @@ function startGameMonitor() {
 
   const gameDirs = discoverWindowsGameDirs();
   const psScript = `
+try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal' } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
 using System;
@@ -863,7 +881,7 @@ while ($true) {
 
   if ($fgGame) {
     $bgGame = $fgGame
-  } elseif (($tick % 3) -eq 0) {
+  } elseif (($tick % 4) -eq 0) {
     $found = ''
     try {
       foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) {
@@ -900,7 +918,7 @@ while ($true) {
     $lastOut = $outLine
   }
   $tick++
-  Start-Sleep -Milliseconds 1200
+  Start-Sleep -Milliseconds 2500
 }
 `;
 
@@ -981,7 +999,7 @@ ipcMain.on('bunker:voice-overlay-state', (_event, payload) => {
 // ============================================================
 // Built-in Portable .exe Self-Updater (zero manual downloads!)
 // ============================================================
-const DESKTOP_BUILD = 6;
+const DESKTOP_BUILD = 7;
 let desktopUpdateStatus = { state: 'idle', currentBuild: DESKTOP_BUILD };
 let stagedUpdatePath = null;
 let updateCheckInFlight = false;

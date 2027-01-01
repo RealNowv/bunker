@@ -580,29 +580,34 @@ export class VoiceMeshManager {
     this.settings = { ...DEFAULT_VOICE_SETTINGS, ...this.settings, ...nextSettings };
     this.selectedAudioDeviceId = this.settings.audioDeviceId || '';
 
-    // 1. Update live input/output gain & DSP nodes immediately (no mic restart needed)
+    // 1. Update live input/output gain & DSP nodes immediately (or hot-swap between Direct Bypass and DSP)
     const ctx = this.audioCtx;
     const now = ctx ? ctx.currentTime : 0;
     const profile = this.getNoiseProfile();
-    if (this.inputGainNode && ctx) {
-      this.inputGainNode.gain.setTargetAtTime(this.getEffectiveInputGain(), now, 0.02);
-    }
-    this.syncAllRemoteTrackOutputs();
-    if (this.highPassNode && ctx) {
-      this.highPassNode.frequency.setTargetAtTime(this.settings.noiseSuppression ? profile.hpFreq : 10, now, 0.02);
-    }
-    if (this.lowPassNode && ctx) {
-      this.lowPassNode.frequency.setTargetAtTime(this.settings.noiseSuppression ? profile.lpFreq : 20000, now, 0.02);
-    }
-    if (this.compressorNode && ctx) {
-      if (this.settings.voiceCompressor) {
-        this.compressorNode.threshold.setTargetAtTime(-16, now, 0.02);
-        this.compressorNode.ratio.setTargetAtTime(3, now, 0.02);
-      } else {
-        this.compressorNode.threshold.setTargetAtTime(0, now, 0.02);
-        this.compressorNode.ratio.setTargetAtTime(1, now, 0.02);
+    const shouldBypassNow = this.shouldUseDirectMicBypass();
+    if (this.rawMicStream && Boolean(this.usingDirectMicBypass) !== shouldBypassNow) {
+      await this.rebuildInputChainAndReplace();
+    } else {
+      if (this.inputGainNode && ctx) {
+        this.inputGainNode.gain.setTargetAtTime(this.getEffectiveInputGain(), now, 0.02);
+      }
+      if (this.highPassNode && ctx) {
+        this.highPassNode.frequency.setTargetAtTime(this.settings.noiseSuppression ? profile.hpFreq : 10, now, 0.02);
+      }
+      if (this.lowPassNode && ctx) {
+        this.lowPassNode.frequency.setTargetAtTime(this.settings.noiseSuppression ? profile.lpFreq : 20000, now, 0.02);
+      }
+      if (this.compressorNode && ctx) {
+        if (this.settings.voiceCompressor) {
+          this.compressorNode.threshold.setTargetAtTime(-18, now, 0.02);
+          this.compressorNode.ratio.setTargetAtTime(3.5, now, 0.02);
+        } else {
+          this.compressorNode.threshold.setTargetAtTime(-2, now, 0.02);
+          this.compressorNode.ratio.setTargetAtTime(1, now, 0.02);
+        }
       }
     }
+    this.syncAllRemoteTrackOutputs();
 
     // 2. Output device switch
     if (prev.audioOutputDeviceId !== this.settings.audioOutputDeviceId) {
@@ -640,6 +645,31 @@ export class VoiceMeshManager {
     }
   }
 
+  shouldUseDirectMicBypass() {
+    const pct = Number(this.settings.inputVolume);
+    const isUnityGain = !Number.isFinite(pct) || Math.abs(pct - 100) <= 2;
+    const usesManualGate = !this.settings.pttEnabled && !this.settings.autoSensitivity;
+    // Bypass Renderer Web Audio MediaStreamAudioDestinationNode whenever unity gain + no manual JS gate:
+    // keeps outbound mic 100% inside Chromium's high-priority C++ Audio/WebRTC thread so fullscreen games NEVER cause choppy voice!
+    return isUnityGain && !usesManualGate;
+  }
+
+  async rebuildInputChainAndReplace() {
+    if (!this.rawMicStream) return;
+    this.localAudioStream = this.buildInputDspChain(this.rawMicStream);
+    this.applyMuteState();
+    const newTrack = this.localAudioStream?.getAudioTracks?.()[0];
+    if (!newTrack) return;
+    for (const entry of this.peers.values()) {
+      if (entry.audioSender && typeof entry.audioSender.replaceTrack === 'function') {
+        try {
+          await entry.audioSender.replaceTrack(newTrack);
+        } catch {}
+      }
+    }
+    this.applySenderBitrates();
+  }
+
   async acquireMic(deviceId = this.settings.audioDeviceId) {
     const ns = Boolean(this.settings.noiseSuppression);
     const ec = Boolean(this.settings.echoCancellation);
@@ -675,8 +705,34 @@ export class VoiceMeshManager {
     this.teardownInputDspChain();
     const ctx = this.ensureAudioContext();
     if (!ctx || !rawStream) {
+      this.usingDirectMicBypass = true;
       return rawStream;
     }
+
+    // FAST PATH (Direct Hardware Bypass): send rawStream straight to WebRTC C++ Audio/VoiceEngine!
+    // Only attach a passive, read-only AnalyserNode tap for speaking indicator, overlay & optional WS relay.
+    if (this.shouldUseDirectMicBypass()) {
+      try {
+        const src = ctx.createMediaStreamSource(rawStream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 512;
+        analyser.smoothingTimeConstant = 0.25;
+        src.connect(analyser);
+
+        this.inputSourceNode = src;
+        this.localAnalyser = analyser;
+        this.usingDirectMicBypass = true;
+        this.gateOpen = true;
+        this.gateHoldUntil = 0;
+        this.noiseFloorDb = -62;
+
+        this.syncRelayCapture();
+      } catch {
+        this.usingDirectMicBypass = true;
+      }
+      return rawStream;
+    }
+
     try {
       const profile = this.getNoiseProfile();
       const src = ctx.createMediaStreamSource(rawStream);
@@ -744,6 +800,7 @@ export class VoiceMeshManager {
       this.gateGainNode = gateGain;
       this.safetyLimiterNode = limiter;
       this.processedDestNode = dest;
+      this.usingDirectMicBypass = false;
       this.gateOpen = true;
       this.gateHoldUntil = 0;
       this.noiseFloorDb = -62;
@@ -752,6 +809,7 @@ export class VoiceMeshManager {
 
       return dest.stream;
     } catch {
+      this.usingDirectMicBypass = true;
       return rawStream;
     }
   }
@@ -781,6 +839,7 @@ export class VoiceMeshManager {
     this.gateGainNode = null;
     this.safetyLimiterNode = null;
     this.processedDestNode = null;
+    this.usingDirectMicBypass = false;
   }
 
   async reacquireAndReplaceMic() {

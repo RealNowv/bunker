@@ -109,16 +109,16 @@ const APP_VERSION_INFO = {
   appVersion: '1.1',
   buildId: computeBuildId(),
   desktopVersion: '1.1',
-  desktopBuild: 6,
+  desktopBuild: 7,
   desktopDownloadUrl: 'https://drive.google.com/file/d/1R8f1PknKq5FDxfgozC0STw-MUARefNVz/view',
   desktopDirectDownloadUrl:
     'https://drive.usercontent.google.com/download?id=1R8f1PknKq5FDxfgozC0STw-MUARefNVz&export=download&confirm=t',
   changelog: [
-    'Oyun açıkken oluşan ses cızırtısı çözüldü (balanced Web Audio tamponu, brickwall limiter, Windows EcoQoS & anti-occlusion koruması).',
+    'Oyun içi / arka planda ses kasması kökten çözüldü: Direkt Donanım Mikrofon Bypass (Web Audio aracı katmanı atlandı) + Windows 11 EcoQoS (Efficiency Mode) devre dışı bırakıldı.',
+    'Oyun izleyici işlem önceliği BelowNormal yapıldı; arka plan ses önceliği yükseltildi.',
+    'Etkinlik oylamalarına Bitir ve yöneticiye özel Geçersiz Kıl eklendi.',
     'İsteğe bağlı "Yayını İzle" sistemi ve yayıncı tarafı çift katmanlı yankı kesici eklendi.',
-    'Otomatik güncelleme artık tamamen sessiz çalışıyor (güncelleme sırasında CMD penceresi açılmıyor).',
-    'Kan Kırmızısı Neon teması ve @everyone/@here/@kullanıcı kırmızı bildirimleri eklendi.',
-    'Uygulama içi sağ tık menüsü (Kes / Kopyala / Yapıştır / Tümünü Seç) eklendi.',
+    'Otomatik güncelleme tamamen sessiz çalışıyor (CMD penceresi açılmıyor).',
   ],
 };
 
