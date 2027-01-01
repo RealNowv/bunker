@@ -249,6 +249,22 @@ export function enhanceVideoSdp(sdp, { startKbps = 2500, minKbps = 1200, maxKbps
   return out.join('\r\n');
 }
 
+// Detect whether the captured screen audio track already excludes Bunker's own voice output
+// (Chrome/Edge 141+ & Bunker Desktop Build 8+ Electron 44 WASAPI process exclusion, or single non-self tab share).
+export function isScreenAudioOwnExcluded(stream) {
+  const audioTrack = stream?.getAudioTracks?.()?.[0];
+  if (!audioTrack) return false;
+  const aSettings = typeof audioTrack.getSettings === 'function' ? audioTrack.getSettings() || {} : {};
+  if (aSettings.restrictOwnAudio === true) return true;
+  const videoTrack = stream?.getVideoTracks?.()?.[0];
+  const vSettings = typeof videoTrack?.getSettings === 'function' ? videoTrack.getSettings() || {} : {};
+  if (vSettings.displaySurface === 'browser') return true;
+  if (typeof window !== 'undefined' && window.bunkerDesktop?.supportsRestrictOwnAudio === true) {
+    return true;
+  }
+  return false;
+}
+
 // Prefer hardware-accelerated H.264 (NVENC/AMF/QSV) -> VP9 -> AV1 -> VP8 while preserving RTX/RED/ULPFEC
 function preferHardwareVideoCodecs(pc, videoSender) {
   if (!pc || !videoSender || typeof pc.getTransceivers !== 'function') return;
@@ -363,8 +379,10 @@ export class VoiceMeshManager {
     this.screenWatchers = new Set(); // broadcaster-side: peerIds watching our screen
     this.watchingStreams = new Set(); // viewer-side: peerIds whose stream we are watching
     this.mutedScreenAudioPeers = new Set(); // viewer-side: peerIds whose stream audio we muted
+    this.localScreenAudioClean = false; // broadcaster-side: true when OS/browser excluded Bunker's own voice audio
+    this.peerScreenAudioClean = new Map(); // viewer-side: peerId -> boolean
 
-    // Broadcaster-side outbound screen-audio echo gate (mutes system loopback while any remote friend talks!)
+    // Legacy outbound screen-audio tracking fields (kept clean; never hard-mute rawScreenAudio!)
     this.screenAudioSourceNode = null;
     this.screenAudioGainNode = null;
     this.screenAudioDestNode = null;
@@ -477,14 +495,17 @@ export class VoiceMeshManager {
     if (!tObj) return;
     const peerVol = this.peerVolumes.get(peerId) ?? 1;
     const isScreenAudio = this.isScreenAudioTrack(peerId, tObj);
-    // Hard-mute ONLY screen-share loopback audio when viewer speaks OR manually mutes stream audio,
-    // keeping all voice tracks at 100%!
-    const screenAudioMuted =
-      isScreenAudio && (this.localScreenAudioDucking || this.mutedScreenAudioPeers.has(peerId));
+    const screenAudioMuted = isScreenAudio && this.mutedScreenAudioPeers.has(peerId);
+    // Broadcasters with OS-level restrictOwnAudio (Chrome/Edge 141+, tab share, Desktop Build 8+)
+    // never echo voice chat -> keep stream audio at 100% continuously!
+    // Legacy broadcasters without restrictOwnAudio get a gentle 25% dip while viewer talks (never a hard cut!).
+    const needsLegacyDuck =
+      isScreenAudio && this.localScreenAudioDucking && this.peerScreenAudioClean.get(peerId) !== true;
+    const duckMultiplier = needsLegacyDuck ? 0.25 : 1;
     const effectiveGain =
       this.deafened || screenAudioMuted
         ? 0
-        : Math.max(0, Math.min(4, peerVol * this.getEffectiveOutputGain()));
+        : Math.max(0, Math.min(4, peerVol * this.getEffectiveOutputGain() * duckMultiplier));
     const useBoost = effectiveGain > 1.001 && Boolean(tObj.gainNode && this.audioCtx && this.masterOutputGain);
 
     if (useBoost) {
@@ -1049,6 +1070,9 @@ export class VoiceMeshManager {
         }
       } catch {}
     }
+    if (entry.peerId) {
+      this.sendSignal?.(entry.peerId, { screenAudioClean: Boolean(this.localScreenAudioClean) });
+    }
     this.applySenderBitrates();
     this.applyScreenSenderParameters();
   }
@@ -1088,6 +1112,7 @@ export class VoiceMeshManager {
     if (!peerId) return;
     const had = this.watchingStreams.delete(peerId);
     this.mutedScreenAudioPeers.delete(peerId);
+    this.peerScreenAudioClean.delete(peerId);
     this.sendSignal(peerId, { screenWatch: false });
     const entry = this.peers.get(peerId);
     if (entry) {
@@ -1288,9 +1313,10 @@ export class VoiceMeshManager {
         }
       }
 
-      // Viewer-side defense: hard-mute remote screen-share loopback audio while local user speaks (+850ms echo tail)
+      // Viewer-side gentle fallback ducking (only applies to legacy broadcasters without OS restrictOwnAudio;
+      // Chrome/Edge 141+ & Bunker Desktop Build 8+ stay at 100% volume continuously!)
       if (localActive) {
-        this.localDuckUntil = nowMs + 850;
+        this.localDuckUntil = nowMs + 320;
       }
       const shouldDuckScreen = nowMs < (this.localDuckUntil || 0);
       if (Boolean(this.localScreenAudioDucking) !== shouldDuckScreen) {
@@ -1298,39 +1324,10 @@ export class VoiceMeshManager {
         this.syncScreenAudioTracksOnly();
       }
 
-      // Broadcaster-side primary echo killer: natively toggle rawScreenAudio.enabled (zero WebAudio silence bug!)
-      // whenever ANY remote friend is actively speaking (> -40 dB) so viewers hear full game/video audio
-      // when quiet and ZERO echo of friends' voices when someone talks!
-      const rawScreenAudioTrack = this.localScreenStream?.getAudioTracks?.()[0] || null;
-      if (rawScreenAudioTrack && rawScreenAudioTrack.readyState === 'live') {
-        let anyRemoteSpeakingNow = false;
-        if (!this.deafened) {
-          for (const [peerId, entry] of this.peers.entries()) {
-            if (nowMs < (entry.relaySpeakingUntil || 0)) {
-              anyRemoteSpeakingNow = true;
-              break;
-            }
-            if (entry.audioTracks) {
-              for (const tObj of entry.audioTracks.values()) {
-                if (this.isScreenAudioTrack(peerId, tObj)) continue;
-                if (tObj.analyser && rmsToDb(measureRms(tObj.analyser)) > -40) {
-                  anyRemoteSpeakingNow = true;
-                  break;
-                }
-              }
-            }
-            if (anyRemoteSpeakingNow) break;
-          }
-        }
-        if (anyRemoteSpeakingNow) {
-          this.remoteDuckHoldUntil = nowMs + 340;
-        }
-        const shouldDuckOutbound = nowMs < (this.remoteDuckHoldUntil || 0);
-        if (Boolean(this.outboundScreenDucked) !== shouldDuckOutbound || rawScreenAudioTrack.enabled === shouldDuckOutbound) {
-          this.outboundScreenDucked = shouldDuckOutbound;
-          rawScreenAudioTrack.enabled = !shouldDuckOutbound;
-        }
-      }
+      // Broadcaster-side screen audio stays 100% continuous (NEVER toggle rawScreenAudioTrack.enabled = false!):
+      // Echo is eliminated at the OS level via Windows WASAPI restrictOwnAudio (Chrome/Edge 141+ & Desktop Build 8+)
+      // or via Chromium's C++ AEC3 fallback on legacy clients, so friends talking NEVER cut out game/video audio!
+      this.outboundScreenDucked = false;
 
       if (this.myClientId && Boolean(this.speaking.get(this.myClientId)) !== Boolean(localActive)) {
         this.speaking.set(this.myClientId, Boolean(localActive));
@@ -1647,6 +1644,11 @@ export class VoiceMeshManager {
       this.setPeerScreenWatching(fromId, signal.screenWatch);
       return;
     }
+    if (signal && typeof signal.screenAudioClean === 'boolean') {
+      this.peerScreenAudioClean.set(fromId, signal.screenAudioClean);
+      this.syncScreenAudioTracksOnly();
+      return;
+    }
     const entry = this.createPeer(fromId);
 
     // Serialize every signal for this peer so concurrent SDP/ICE messages NEVER race or corrupt signaling state
@@ -1928,6 +1930,7 @@ export class VoiceMeshManager {
     this.speaking.delete(peerId);
     this.screenWatchers.delete(peerId);
     this.mutedScreenAudioPeers.delete(peerId);
+    this.peerScreenAudioClean.delete(peerId);
     if (this.watchingStreams.delete(peerId)) {
       this.onWatchingStreamsChange?.(new Set(this.watchingStreams));
     }
@@ -2239,6 +2242,14 @@ export class VoiceMeshManager {
           return false;
         }
 
+        const supportedConstraints =
+          typeof navigator.mediaDevices.getSupportedConstraints === 'function'
+            ? navigator.mediaDevices.getSupportedConstraints() || {}
+            : {};
+        const supportsRestrictOwn =
+          Boolean(supportedConstraints.restrictOwnAudio) ||
+          (typeof window !== 'undefined' && Boolean(window.bunkerDesktop?.supportsRestrictOwnAudio));
+
         const primaryConstraints = isMobileOrTablet
           ? {
               video: {
@@ -2261,7 +2272,10 @@ export class VoiceMeshManager {
                 ? {
                     suppressLocalAudioPlayback: false,
                     restrictOwnAudio: true,
-                    echoCancellation: false,
+                    // With OS-level restrictOwnAudio (Chrome/Edge 141+ & Bunker Desktop Build 8+),
+                    // keep AEC off for pure stereo game/music audio. On legacy clients without restrictOwnAudio,
+                    // enable Chromium C++ AEC3 so voice echo is subtracted without cutting stream audio!
+                    echoCancellation: !supportsRestrictOwn,
                     noiseSuppression: false,
                     autoGainControl: false,
                     sampleRate: 48000,
@@ -2294,6 +2308,7 @@ export class VoiceMeshManager {
       this.ensureAudioContext();
 
       this.localScreenStream = stream;
+      this.localScreenAudioClean = isScreenAudioOwnExcluded(stream);
       this.screenWatchers.clear();
       this.remoteDuckHoldUntil = 0;
       this.outboundScreenDucked = false;
@@ -2354,6 +2369,7 @@ export class VoiceMeshManager {
       this.outboundScreenAudioTrack = null;
     }
     this.screenWatchers.clear();
+    this.localScreenAudioClean = false;
     this.outboundScreenDucked = false;
     for (const entry of this.peers.values()) {
       for (const sender of entry.screenSenders) {

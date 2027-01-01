@@ -75,25 +75,31 @@ function isAllowedInApp(urlStr) {
 function setupMediaPermissions() {
   const ses = session.defaultSession;
 
+  const allowedPermissions = new Set([
+    'media',
+    'mediaKeySystem',
+    'audioCapture',
+    'videoCapture',
+    'display-capture',
+    'notifications',
+    'fullscreen',
+    'clipboard-read',
+    'clipboard-sanitized-write',
+  ]);
+
   // Allow microphone, camera, notifications, clipboard & fullscreen for Bunker
-  ses.setPermissionRequestHandler((webContents, permission, callback) => {
-    const allowed = new Set([
-      'media',
-      'mediaKeySystem',
-      'audioCapture',
-      'videoCapture',
-      'display-capture',
-      'notifications',
-      'fullscreen',
-      'clipboard-read',
-      'clipboard-sanitized-write',
-    ]);
-    callback(allowed.has(permission));
+  ses.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(allowedPermissions.has(permission));
   });
 
-  // Enable native getDisplayMedia() screen sharing with Windows system loopback audio
+  ses.setPermissionCheckHandler((_webContents, permission) => {
+    return allowedPermissions.has(permission);
+  });
+
+  // Enable native getDisplayMedia() screen sharing with Windows WASAPI process-excluded loopback audio
+  // (Electron 44+ PR #52533 honors restrictOwnAudio: true, excluding Bunker's own voice audio at the OS level!)
   ses.setDisplayMediaRequestHandler(
-    async (_request, callback) => {
+    async (request, callback) => {
       try {
         const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
         const primaryScreen = sources.find((s) => s.id.startsWith('screen:')) || sources[0];
@@ -101,7 +107,11 @@ function setupMediaPermissions() {
           callback({});
           return;
         }
-        callback({ video: primaryScreen, audio: 'loopback' });
+        const response = { video: primaryScreen };
+        if (request?.audioRequested !== false) {
+          response.audio = 'loopback';
+        }
+        callback(response);
       } catch {
         callback({});
       }
@@ -999,7 +1009,7 @@ ipcMain.on('bunker:voice-overlay-state', (_event, payload) => {
 // ============================================================
 // Built-in Portable .exe Self-Updater (zero manual downloads!)
 // ============================================================
-const DESKTOP_BUILD = 7;
+const DESKTOP_BUILD = 8;
 let desktopUpdateStatus = { state: 'idle', currentBuild: DESKTOP_BUILD };
 let stagedUpdatePath = null;
 let updateCheckInFlight = false;
@@ -1260,7 +1270,6 @@ ipcMain.handle('bunker:set-autostart', (_event, payload) => {
   try {
     app.setLoginItemSettings({
       openAtLogin: enabled,
-      openAsHidden: enabled && minimized,
       path: exePath,
       args,
     });

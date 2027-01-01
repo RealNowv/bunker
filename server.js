@@ -109,15 +109,15 @@ const APP_VERSION_INFO = {
   appVersion: '1.1',
   buildId: computeBuildId(),
   desktopVersion: '1.1',
-  desktopBuild: 7,
+  desktopBuild: 8,
   desktopDownloadUrl: 'https://drive.google.com/file/d/1R8f1PknKq5FDxfgozC0STw-MUARefNVz/view',
   desktopDirectDownloadUrl:
     'https://drive.usercontent.google.com/download?id=1R8f1PknKq5FDxfgozC0STw-MUARefNVz&export=download&confirm=t',
   changelog: [
-    'Oyun içi / arka planda ses kasması kökten çözüldü: Direkt Donanım Mikrofon Bypass (Web Audio aracı katmanı atlandı) + Windows 11 EcoQoS (Efficiency Mode) devre dışı bırakıldı.',
-    'Oyun izleyici işlem önceliği BelowNormal yapıldı; arka plan ses önceliği yükseltildi.',
-    'Etkinlik oylamalarına Bitir ve yöneticiye özel Geçersiz Kıl eklendi.',
-    'İsteğe bağlı "Yayını İzle" sistemi ve yayıncı tarafı çift katmanlı yankı kesici eklendi.',
+    'Electron 44 (Chromium 152) yükseltmesi ile Discord tarzı Windows WASAPI işlem dışlama (restrictOwnAudio): Yayında biri konuşunca yayın sesi artık ASLA kesilmiyor ve sıfır yankı!',
+    'Yayın kalitesi keskinleştirildi: Donanımsal H.264/VP9 önceliği, 2.5 Mbps başlangıç / 6.5-9 Mbps tavan bitrate ve maintain-resolution kilidi.',
+    'Oyun içi / arka planda ses kasması kökten çözüldü: Direkt Donanım Mikrofon Bypass + Windows 11 EcoQoS devre dışı.',
+    'İsteğe bağlı "Yayını İzle" sistemi ve etkinlik Bitir / Geçersiz Kıl özellikleri.',
     'Otomatik güncelleme tamamen sessiz çalışıyor (CMD penceresi açılmıyor).',
   ],
 };

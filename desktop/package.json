@@ -10,8 +10,8 @@
     "build:win": "electron-builder --win portable --x64"
   },
   "devDependencies": {
-    "electron": "^33.2.1",
-    "electron-builder": "^25.1.8"
+    "electron": "44.13.4",
+    "electron-builder": "^26.18.0"
   },
   "build": {
     "appId": "run.cloud.bunker.desktop",

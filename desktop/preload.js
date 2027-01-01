@@ -5,8 +5,9 @@ contextBridge.exposeInMainWorld('bunkerDesktop', {
   supportsRealYouTube: true,
   supportsOverlay: true,
   supportsAutoUpdate: true,
+  supportsRestrictOwnAudio: true,
   version: '1.1.0',
-  desktopBuild: 7,
+  desktopBuild: 8,
   setTitleBarColors: (colors) => {
     if (!colors || typeof colors !== 'object') return;
     ipcRenderer.send('bunker:titlebar-colors', {

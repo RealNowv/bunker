@@ -285,9 +285,23 @@ test('4. Auto-sensitivity mode never chops quiet speech syllables & WS relay use
   );
 });
 
-test('5. Opt-in Watch Stream sends native screen audio (no silent WebAudio wrapper) & native track.enabled echo gate works', async () => {
-  installBrowserMocks();
+test('5. Screen audio NEVER cuts out when anyone speaks (OS restrictOwnAudio = 100% continuous, legacy = gentle 0.25 dip + C++ AEC3)', async () => {
+  const env = installBrowserMocks();
   const { VoiceMeshManager } = await import('../src/webrtc.js');
+
+  // Case A: Modern Chrome/Edge 141+ or Bunker Desktop Build 8+ (OS-level restrictOwnAudio)
+  let capturedConstraints = null;
+  globalThis.window.bunkerDesktop = { supportsRestrictOwnAudio: true };
+  globalThis.navigator.mediaDevices.getSupportedConstraints = () => ({ restrictOwnAudio: true });
+  globalThis.navigator.mediaDevices.getDisplayMedia = async (c) => {
+    capturedConstraints = c;
+    const vid = new env.FakeTrack('video', 'screen-vid-1');
+    vid.getSettings = () => ({ displaySurface: 'monitor' });
+    const aud = new env.FakeTrack('audio', 'raw-screen-aud-1');
+    aud.getSettings = () => ({ restrictOwnAudio: true });
+    return new env.FakeMediaStream([vid, aud], 'screen-stream-1');
+  };
+
   const sent = [];
   const broadcaster = new VoiceMeshManager({
     sendSignal: (target, sig) => sent.push({ target, sig }),
@@ -299,33 +313,75 @@ test('5. Opt-in Watch Stream sends native screen audio (no silent WebAudio wrapp
 
   const ok = await broadcaster.startScreenShare({ resolution: '1080p', fps: 30, audio: true });
   assert.equal(ok, true);
+  assert.equal(capturedConstraints.audio.restrictOwnAudio, true, 'Must request OS-level restrictOwnAudio');
+  assert.equal(capturedConstraints.audio.echoCancellation, false, 'Must keep stereo audio clean when restrictOwnAudio is supported');
+  assert.equal(broadcaster.localScreenAudioClean, true, 'Broadcaster must detect OS-level clean screen audio');
   assert.equal(p1.screenSenders.length, 0, 'Non-watching peers must receive 0 screen tracks');
   assert.equal(p2.screenSenders.length, 0);
 
   await broadcaster.handleSignal('viewer-1', { screenWatch: true });
   assert.equal(p1.screenSenders.length, 2, 'Watching peer receives video + native screen audio');
-  assert.equal(p1.screenSenders[1].track.id, 'raw-screen-aud-1', 'Must send native raw screen audio track directly (avoiding Chromium WebAudio loopback silence bug)');
-  assert.equal(p1.screenSenders[1].track.enabled, true, 'Screen audio track must be enabled during normal playback');
-  assert.equal(p2.screenSenders.length, 0, 'Other peer still receives 0 screen tracks');
+  assert.equal(p1.screenSenders[1].track.id, 'raw-screen-aud-1', 'Must send native raw screen audio track directly');
+  assert.ok(
+    sent.some((s) => s.target === 'viewer-1' && s.sig.screenAudioClean === true),
+    'Broadcaster must notify viewer that stream audio is OS-level echo-clean'
+  );
 
+  // Even while another friend speaks loudly, broadcaster MUST NEVER cut rawScreenAudio.enabled to false!
   broadcaster.startSpeakingMeter();
-  p2.relaySpeakingUntil = Date.now() + 100;
-  await new Promise((r) => setTimeout(r, 90));
-  assert.equal(broadcaster.outboundScreenDucked, true, 'Broadcaster loopback track must mute when any friend speaks');
-  assert.equal(p1.screenSenders[1].track.enabled, false, 'Native rawScreenAudio.enabled must be false while friend speaks');
-
-  await new Promise((r) => setTimeout(r, 460));
-  assert.equal(broadcaster.outboundScreenDucked, false, 'Broadcaster loopback track must unmute after friend stops speaking');
-  assert.equal(p1.screenSenders[1].track.enabled, true, 'Native rawScreenAudio.enabled must return to true so viewers hear stream audio');
-
+  p2.relaySpeakingUntil = Date.now() + 200;
+  await new Promise((r) => setTimeout(r, 110));
+  assert.equal(p1.screenSenders[1].track.enabled, true, 'Stream audio MUST remain enabled while friends talk (no cutouts!)');
   broadcaster.stopScreenShare();
   clearInterval(broadcaster.meterTimer);
+
+  // Viewer side verification: clean broadcaster stays 100% volume even when viewer speaks;
+  // legacy broadcaster gently ducks to 0.25 (NEVER hard-mutes to 0!)
+  const viewer = new VoiceMeshManager({ sendSignal: () => {} });
+  viewer.myClientId = 'viewer-1';
+  const hostPeer = viewer.createPeer('host');
+  viewer.peerStreamRoles.set('host', { screenStreamId: 'screen-stream-1', cameraStreamId: null });
+  const remoteAud = new env.FakeTrack('audio', 'remote-screen-aud');
+  viewer.addRemoteAudioTrack('host', hostPeer, remoteAud, 'screen-stream-1');
+  const tObj = hostPeer.audioTracks.get('remote-screen-aud');
+
+  viewer.localScreenAudioDucking = true;
+  await viewer.handleSignal('host', { screenAudioClean: true });
+  assert.equal(tObj.audioEl.muted, false, 'Clean stream audio must NOT mute when viewer talks');
+  assert.equal(tObj.audioEl.volume, 1, 'Clean stream audio must stay at 100% volume when viewer talks');
+
+  await viewer.handleSignal('host', { screenAudioClean: false });
+  assert.equal(tObj.audioEl.muted, false, 'Legacy stream audio must NEVER hard-mute to silence');
+  assert.equal(tObj.audioEl.volume, 0.25, 'Legacy stream audio must gently dip to 0.25 instead of cutting out');
+
+  // Case B: Legacy client without restrictOwnAudio falls back to Chromium C++ AEC3
+  delete globalThis.window.bunkerDesktop;
+  globalThis.navigator.mediaDevices.getSupportedConstraints = () => ({});
+  globalThis.navigator.mediaDevices.getDisplayMedia = async (c) => {
+    capturedConstraints = c;
+    return new env.FakeMediaStream(
+      [new env.FakeTrack('video', 'legacy-vid'), new env.FakeTrack('audio', 'legacy-aud')],
+      'legacy-stream'
+    );
+  };
+  const legacyHost = new VoiceMeshManager({ sendSignal: () => {}, onLocalScreenChange: () => {} });
+  await legacyHost.startScreenShare({ resolution: '1080p', fps: 30, audio: true });
+  assert.equal(capturedConstraints.audio.echoCancellation, true, 'Legacy client without restrictOwnAudio must enable Chromium C++ AEC3');
+  assert.equal(legacyHost.localScreenAudioClean, false);
+  legacyHost.stopScreenShare();
 });
 
-test('6. Electron desktop/main.js disables Windows 11 EcoQoS, occlusion throttling, and keeps build numbers in sync', () => {
+test('6. Electron desktop uses Electron 44+ (restrictOwnAudio), disables Windows 11 EcoQoS, and keeps build numbers in sync', () => {
   const mainSrc = fs.readFileSync(path.join(ROOT, 'desktop', 'main.js'), 'utf8');
   const preloadSrc = fs.readFileSync(path.join(ROOT, 'desktop', 'preload.js'), 'utf8');
   const serverSrc = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  const desktopPkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'desktop', 'package.json'), 'utf8'));
+
+  const electronVer = String(desktopPkg.devDependencies?.electron || '').replace(/^[^\d]*/, '');
+  const electronMajor = Number(electronVer.split('.')[0]);
+  assert.ok(electronMajor >= 44, `Electron must be >= 44 for native WASAPI restrictOwnAudio (found ${electronVer})`);
+  assert.match(preloadSrc, /supportsRestrictOwnAudio:\s*true/, 'Preload must advertise supportsRestrictOwnAudio');
+  assert.doesNotMatch(mainSrc, /openAsHidden/, 'Removed Electron 44 openAsHidden option must not be passed');
 
   assert.match(mainSrc, /UseEcoQoSForBackgroundProcess/, 'Must disable Windows 11 EcoQoS background throttling');
   assert.match(mainSrc, /CalculateNativeWinOcclusion/, 'Must disable native window occlusion throttling');
