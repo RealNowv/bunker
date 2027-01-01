@@ -379,6 +379,7 @@ export class VoiceMeshManager {
     this.screenWatchers = new Set(); // broadcaster-side: peerIds watching our screen
     this.watchingStreams = new Set(); // viewer-side: peerIds whose stream we are watching
     this.mutedScreenAudioPeers = new Set(); // viewer-side: peerIds whose stream audio we muted
+    this.peerScreenVolumes = new Map(); // viewer-side: peerId -> 0..2 (0%..200%, independent of voice volume!)
     this.localScreenAudioClean = false; // broadcaster-side: true when OS/browser excluded Bunker's own voice audio
     this.peerScreenAudioClean = new Map(); // viewer-side: peerId -> boolean
 
@@ -493,8 +494,10 @@ export class VoiceMeshManager {
 
   syncRemoteTrackOutput(peerId, tObj) {
     if (!tObj) return;
-    const peerVol = this.peerVolumes.get(peerId) ?? 1;
     const isScreenAudio = this.isScreenAudioTrack(peerId, tObj);
+    const peerVol = isScreenAudio
+      ? (this.peerScreenVolumes.get(peerId) ?? 1)
+      : (this.peerVolumes.get(peerId) ?? 1);
     const screenAudioMuted = isScreenAudio && this.mutedScreenAudioPeers.has(peerId);
     // Broadcasters with OS-level restrictOwnAudio (Chrome/Edge 141+, tab share, Desktop Build 8+)
     // never echo voice chat -> keep stream audio at 100% continuously!
@@ -527,10 +530,24 @@ export class VoiceMeshManager {
     }
   }
 
+  setPeerScreenVolume(peerId, volumeRatio) {
+    if (!peerId) return 1;
+    const clamped = Math.max(0, Math.min(2, Number(volumeRatio) || 0));
+    this.peerScreenVolumes.set(peerId, clamped);
+    if (clamped > 0 && this.mutedScreenAudioPeers.has(peerId)) {
+      this.mutedScreenAudioPeers.delete(peerId);
+    }
+    this.syncScreenAudioTracksOnly();
+    return clamped;
+  }
+
   togglePeerScreenAudioMuted(peerId) {
     if (!peerId) return false;
     if (this.mutedScreenAudioPeers.has(peerId)) {
       this.mutedScreenAudioPeers.delete(peerId);
+      if ((this.peerScreenVolumes.get(peerId) ?? 1) <= 0) {
+        this.peerScreenVolumes.set(peerId, 1);
+      }
     } else {
       this.mutedScreenAudioPeers.add(peerId);
     }
@@ -1930,6 +1947,7 @@ export class VoiceMeshManager {
     this.speaking.delete(peerId);
     this.screenWatchers.delete(peerId);
     this.mutedScreenAudioPeers.delete(peerId);
+    this.peerScreenVolumes.delete(peerId);
     this.peerScreenAudioClean.delete(peerId);
     if (this.watchingStreams.delete(peerId)) {
       this.onWatchingStreamsChange?.(new Set(this.watchingStreams));

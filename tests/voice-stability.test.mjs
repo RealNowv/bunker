@@ -448,3 +448,41 @@ test('7. Screen-share video quality: enhanceVideoSdp sets BWE floor and sender l
   assert.equal(appliedVideoParams.encodings[0].priority, 'low', 'Video must stay lower priority than voice');
   host.stopScreenShare();
 });
+
+test('8. Independent viewer stream volume (0%-200%) adjusts screen audio without affecting broadcaster voice volume', async () => {
+  const env = installBrowserMocks();
+  const { VoiceMeshManager } = await import('../src/webrtc.js');
+  const viewer = new VoiceMeshManager({ sendSignal: () => {} });
+  viewer.myClientId = 'viewer-1';
+  const hostPeer = viewer.createPeer('host');
+  viewer.peerStreamRoles.set('host', { screenStreamId: 'screen-s1', cameraStreamId: null });
+
+  const voiceTrack = new env.FakeTrack('audio', 'host-mic-1');
+  const screenTrack = new env.FakeTrack('audio', 'host-screen-aud-1');
+  viewer.addRemoteAudioTrack('host', hostPeer, voiceTrack, 'voice-s1');
+  viewer.addRemoteAudioTrack('host', hostPeer, screenTrack, 'screen-s1');
+  await viewer.handleSignal('host', { screenAudioClean: true });
+
+  const voiceObj = hostPeer.audioTracks.get('host-mic-1');
+  const screenObj = hostPeer.audioTracks.get('host-screen-aud-1');
+
+  // Turn stream down to 35% -> ONLY stream audio drops; broadcaster voice stays 100%!
+  viewer.setPeerScreenVolume('host', 0.35);
+  assert.equal(screenObj.audioEl.volume, 0.35, 'Stream audio must drop to 35%');
+  assert.equal(screenObj.audioEl.muted, false);
+  assert.equal(voiceObj.audioEl.volume, 1, 'Broadcaster microphone voice must remain 100%');
+
+  // Boost stream to 160% -> engages Web Audio gain boost on screen track ONLY
+  viewer.setPeerScreenVolume('host', 1.6);
+  assert.equal(screenObj.gainNode.gain.value, 1.6, 'Stream audio must boost to 160% via Web Audio gain');
+  assert.equal(screenObj.audioEl.muted, true, 'DOM audioEl must mute during >100% Web Audio boost to avoid double playback');
+  assert.equal(voiceObj.audioEl.volume, 1, 'Broadcaster voice must still remain untouched');
+
+  // Mute stream via 0% -> audioEl muted; toggling mute or raising slider unmutes cleanly
+  viewer.setPeerScreenVolume('host', 0);
+  assert.equal(screenObj.audioEl.muted, true, '0% stream volume must mute stream audioEl');
+  viewer.setPeerScreenVolume('host', 0.8);
+  assert.equal(screenObj.audioEl.muted, false);
+  assert.equal(screenObj.audioEl.volume, 0.8);
+});
+

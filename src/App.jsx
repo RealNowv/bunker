@@ -493,6 +493,7 @@ export default function App() {
   const [remoteCameras, setRemoteCameras] = useState(() => new Map());
   const [watchingStreams, setWatchingStreams] = useState(() => new Set());
   const [mutedScreenAudioPeers, setMutedScreenAudioPeers] = useState(() => new Set());
+  const [screenVolumes, setScreenVolumes] = useState(() => new Map());
   const [peerVolumes, setPeerVolumes] = useState(() => new Map());
 
   // Mini-game live state
@@ -4880,6 +4881,7 @@ export default function App() {
             remoteCameras={remoteCameras}
             watchingStreams={watchingStreams}
             mutedScreenAudioPeers={mutedScreenAudioPeers}
+            screenVolumes={screenVolumes}
             peerVolumes={peerVolumes}
             onWatchStream={(peerId) => meshRef.current?.watchPeerScreen(peerId)}
             onStopWatchingStream={(peerId) => {
@@ -4891,6 +4893,22 @@ export default function App() {
                 return next;
               });
             }}
+            onScreenVolumeChange={(peerId, ratio) => {
+              const applied = meshRef.current?.setPeerScreenVolume(peerId, ratio) ?? ratio;
+              setScreenVolumes((prev) => {
+                const next = new Map(prev);
+                next.set(peerId, applied);
+                return next;
+              });
+              if (applied > 0) {
+                setMutedScreenAudioPeers((prev) => {
+                  if (!prev.has(peerId)) return prev;
+                  const next = new Set(prev);
+                  next.delete(peerId);
+                  return next;
+                });
+              }
+            }}
             onToggleStreamAudioMute={(peerId) => {
               const isMuted = meshRef.current?.togglePeerScreenAudioMuted(peerId);
               setMutedScreenAudioPeers((prev) => {
@@ -4899,6 +4917,14 @@ export default function App() {
                 else next.delete(peerId);
                 return next;
               });
+              if (!isMuted) {
+                setScreenVolumes((prev) => {
+                  if ((prev.get(peerId) ?? 1) > 0) return prev;
+                  const next = new Map(prev);
+                  next.set(peerId, 1);
+                  return next;
+                });
+              }
             }}
             onJoinVoice={handleJoinVoice}
             onLeaveVoice={handleLeaveVoice}

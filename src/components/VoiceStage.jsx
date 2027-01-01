@@ -11,6 +11,7 @@ import {
   PhoneOff,
   Maximize2,
   Minimize2,
+  Volume1,
   Volume2,
   VolumeX,
   Play,
@@ -98,11 +99,13 @@ export default function VoiceStage({
   remoteCameras,
   watchingStreams,
   mutedScreenAudioPeers,
+  screenVolumes,
   peerVolumes,
   screenSettings = { resolution: '1080p', fps: 30, audio: true },
   onUpdateScreenSettings,
   onWatchStream,
   onStopWatchingStream,
+  onScreenVolumeChange,
   onToggleStreamAudioMute,
   onJoinVoice,
   onLeaveVoice,
@@ -197,9 +200,14 @@ export default function VoiceStage({
   };
 
   const focusedStream = allStreams.find((s) => s.key === focusedStreamKey) || null;
+  const focusedStreamRawVol =
+    focusedStream && !focusedStream.isLocal ? (screenVolumes?.get(focusedStream.key) ?? 1) : 1;
   const focusedStreamAudioMuted = Boolean(
-    focusedStream && !focusedStream.isLocal && mutedScreenAudioPeers?.has(focusedStream.key)
+    focusedStream &&
+      !focusedStream.isLocal &&
+      (mutedScreenAudioPeers?.has(focusedStream.key) || focusedStreamRawVol <= 0.0001)
   );
+  const focusedStreamVolPct = focusedStreamAudioMuted ? 0 : Math.round(focusedStreamRawVol * 100);
   const statsBadgeLabel =
     streamStats && (streamStats.height || streamStats.frameRate)
       ? `${streamStats.height ? `${streamStats.height}p` : ''}${streamStats.height && streamStats.frameRate ? ' · ' : ''}${streamStats.frameRate ? `${streamStats.frameRate} FPS` : ''}`
@@ -332,16 +340,39 @@ export default function VoiceStage({
                 )}
                 {!focusedStream.isLocal && (
                   <>
-                    <button
-                      type="button"
-                      className={`btn ${focusedStreamAudioMuted ? 'btn-danger' : 'btn-secondary'}`}
-                      style={{ padding: '6px 10px', fontSize: '0.8rem' }}
-                      onClick={() => onToggleStreamAudioMute?.(focusedStream.key)}
-                      title={focusedStreamAudioMuted ? 'Yayın sesini aç' : 'Sadece yayın sesini kapat (konuşma sesi açık kalır)'}
+                    <div
+                      className={`stream-volume-control ${focusedStreamAudioMuted ? 'is-muted' : ''}`}
+                      title="Yayın sesini kıs/aç (kişinin mikrofon sesini etkilemez)"
                     >
-                      {focusedStreamAudioMuted ? <VolumeX size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
-                      {focusedStreamAudioMuted ? 'Yayın Sesi Kapalı' : 'Yayın Sesi'}
-                    </button>
+                      <button
+                        type="button"
+                        className="stream-volume-mute-btn"
+                        aria-label={focusedStreamAudioMuted ? 'Yayın sesini aç' : 'Yayın sesini kapat'}
+                        onClick={() => onToggleStreamAudioMute?.(focusedStream.key)}
+                      >
+                        {focusedStreamAudioMuted ? (
+                          <VolumeX size={15} aria-hidden="true" />
+                        ) : focusedStreamVolPct <= 50 ? (
+                          <Volume1 size={15} aria-hidden="true" />
+                        ) : (
+                          <Volume2 size={15} aria-hidden="true" />
+                        )}
+                      </button>
+                      <input
+                        type="range"
+                        min={0}
+                        max={200}
+                        step={1}
+                        value={focusedStreamVolPct}
+                        aria-label="Yayın sesi seviyesi"
+                        className="stream-volume-slider"
+                        onChange={(e) => {
+                          const pct = Number(e.target.value);
+                          onScreenVolumeChange?.(focusedStream.key, pct / 100);
+                        }}
+                      />
+                      <span className="stream-volume-pct">{focusedStreamVolPct}%</span>
+                    </div>
                     <button
                       type="button"
                       className="btn btn-danger"
